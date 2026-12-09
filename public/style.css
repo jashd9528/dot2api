@@ -201,6 +201,18 @@ h1 { font-size: clamp(29px, 3vw, 40px); letter-spacing: -1.7px; font-weight: 600
 .credential-meta .status-dot { align-self: center; }
 .model-grid { display: grid; grid-template-columns: minmax(0, 1fr) 180px; gap: 16px; }
 .model-grid .field { margin-bottom: 0; }
+.model-picker { position: relative; }
+.model-picker input { padding-right: 44px; }
+.model-toggle { position: absolute; right: 1px; top: 1px; width: 42px; height: calc(100% - 2px); display: grid; place-items: center; border-radius: 0 6px 6px 0; background: transparent; color: var(--muted); }
+.model-toggle:hover:not(:disabled) { background: var(--panel-raised); color: var(--teal); }
+.model-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.model-options { position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 10; max-height: 264px; overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid #42645f; border-radius: 8px; background: var(--panel); box-shadow: 0 12px 30px #0008; }
+.model-option { padding: 9px 10px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere; }
+.model-option:hover, .model-option.is-active { background: var(--teal-dim); }
+.model-option[aria-selected="true"] { color: var(--teal); }
+.model-option-id { display: block; font: 12px/1.6 var(--mono); }
+.model-option-name { display: block; font-size: 10px; color: var(--muted); }
+.model-empty { padding: 10px; color: var(--muted); font-size: 11px; }
 .model-help { margin-bottom: 17px; }
 #bot-model, #dot-url { font-family: var(--mono); font-size: 11px; }
 .policy-note { display: flex; align-items: flex-start; gap: 9px; font-size: 10px; color: var(--faint); line-height: 1.8; padding-bottom: 3px; }

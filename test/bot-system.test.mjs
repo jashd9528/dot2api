@@ -112,6 +112,37 @@ test('Management needs same-origin CSRF; API auth enforced; check does not gener
   const result=await fetch(base+'/api/bots',{headers}).then(r=>r.text());assert.ok(!result.includes(token()));
 });
 
+for(const failRefresh of [false,true])test(`Management model refresh ${failRefresh?'reports upstream failure instead of cached success':'always fetches live, including after a connection check'}`,async t=>{
+  const {store,root}=fixture(t);const b=store.put({mode:'token',accessToken:token(),model});let calls=0;
+  const service=new BotService({store,config:{},rpc:async()=>{
+    calls++;
+    if(failRefresh&&calls===2)throw new BotError(502,'fixture_unavailable','Fixture catalog unavailable');
+    const catalog=await rpc();catalog.data.values[0].displayName=`Catalog ${calls}`;return catalog;
+  },execute:async()=>{assert.fail('Model refresh must not generate');}});
+  const config={root,host:'127.0.0.1',port:0,agents:{}};let router;
+  const server=http.createServer((req,res)=>router.handle(req,res));
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));t.after(()=>{server.closeAllConnections();server.close();});
+  config.port=server.address().port;
+  router=createBotHttp({config,store,service,runtime:{instanceId:'models-test'},shutdown:()=>{}});
+  const base=`http://127.0.0.1:${config.port}`;
+  const system=await fetch(base+'/api/system').then(r=>r.json());const headers={'x-csrf-token':system.csrfToken};
+  const modelsUrl=base+`/api/bots/${b.id}/models`;
+  const first=await fetch(modelsUrl,{headers}).then(r=>r.json());assert.equal(first.source,'live');
+  const second=await fetch(modelsUrl,{headers});
+  if(failRefresh){
+    assert.equal(second.status,502);assert.equal((await second.json()).error.code,'fixture_unavailable');assert.equal(calls,2);
+  }else{
+    const catalog=await second.json();assert.equal(catalog.source,'live');assert.equal(calls,2);
+    assert.equal(catalog.data[0].display_name,'Catalog 2');
+    const checked=await fetch(base+`/api/bots/${b.id}/check`,{method:'POST',headers});assert.equal(checked.status,200);assert.equal(calls,3);
+    assert.equal((await fetch(modelsUrl,{headers}).then(r=>r.json())).source,'live');assert.equal(calls,4);
+  }
+  const before=calls;
+  const cached=await fetch(base+'/v1/models',{headers:{'x-dot2api-bot':b.id}}).then(r=>r.json());
+  assert.equal(cached.source,'live-cache');assert.equal(calls,before);
+  assert.equal(cached.data[0].display_name,`Catalog ${failRefresh?1:4}`);
+});
+
 test('Foreign-turn tool call can never be released as current output',async t=>{
   const {store}=fixture(t);const b=store.put({mode:'token',accessToken:token(),model});
   const service=new BotService({store,config:{audit:{retries:0}},rpc,execute:async(p,c,o)=>{

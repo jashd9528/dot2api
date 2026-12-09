@@ -240,16 +240,51 @@
     renderBinding();
   }
 
-  function renderModelOptions() {
+  let activeModelIndex = -1;
+
+  function closeModelOptions() {
+    $('model-options').hidden = true;
+    $('bot-model').setAttribute('aria-expanded', 'false');
+    $('bot-model').removeAttribute('aria-activedescendant');
+    $('model-toggle').setAttribute('aria-expanded', 'false');
+    $('model-toggle').setAttribute('aria-label', '展开模型列表');
+    activeModelIndex = -1;
+  }
+
+  // Opening shows the entire catalog; only an input event filters it.
+  function renderModelOptions(query = null) {
     const catalog = state.models.get(state.selectedId);
-    $('model-options').replaceChildren();
-    for (const model of catalog?.data || []) {
-      const option = document.createElement('option');
-      option.value = model.id;
-      option.label = model.displayName;
-      $('model-options').append(option);
+    const list = $('model-options');
+    closeModelOptions();
+    list.replaceChildren();
+    const search = (query || '').trim().toLowerCase();
+    const models = (catalog?.data || []).filter((model) => `${model.id} ${model.displayName}`.toLowerCase().includes(search));
+    for (const [index, model] of models.entries()) {
+      const option = element('div', 'model-option');
+      option.id = `model-option-${index}`;
+      option.dataset.model = model.id;
+      option.setAttribute('role', 'option');
+      option.setAttribute('aria-selected', String(model.id === $('bot-model').value.trim()));
+      option.append(element('span', 'model-option-id', model.id));
+      if (model.displayName !== model.id) option.append(element('span', 'model-option-name', model.displayName));
+      list.append(option);
+    }
+    if (!models.length) list.append(element('div', 'model-empty', catalog ? '没有匹配的模型；仍可填写精确 ID。' : '先拉取实时模型，或直接填写精确 ID。'));
+    if (query !== null && !state.busy) {
+      list.hidden = false;
+      $('bot-model').setAttribute('aria-expanded', 'true');
+      $('model-toggle').setAttribute('aria-expanded', 'true');
+      $('model-toggle').setAttribute('aria-label', '收起模型列表');
     }
     renderEfforts();
+  }
+
+  function chooseModel(option) {
+    $('bot-model').value = option.dataset.model;
+    closeModelOptions();
+    renderEfforts();
+    setDirty();
+    $('bot-model').focus();
   }
 
   function renderEfforts() {
@@ -298,6 +333,7 @@
     const bot = selectedBot();
     const blocked = state.busy || !bot || state.dirty;
     $('config-fields').disabled = state.busy;
+    if (state.busy) closeModelOptions();
     $('new-bot').disabled = state.busy;
     $('refresh-all').disabled = state.busy;
     $('save-bot').disabled = state.busy;
@@ -789,11 +825,53 @@
     } catch { notice('剪贴板写入失败，请选择文字手动复制。', 'warning'); }
   }
 
+  $('bot-model').addEventListener('click', () => { if ($('model-options').hidden) renderModelOptions(''); });
+  $('model-toggle').addEventListener('click', () => {
+    if ($('model-options').hidden) renderModelOptions('');
+    else closeModelOptions();
+    $('bot-model').focus();
+  });
+  $('model-options').addEventListener('mousedown', (event) => {
+    if (event.target.closest('[role="option"]')) event.preventDefault();
+  });
+  $('model-options').addEventListener('click', (event) => {
+    const option = event.target.closest('[role="option"]');
+    if (option && !state.busy) chooseModel(option);
+  });
+  $('model-picker').addEventListener('focusout', (event) => {
+    if (!$('model-picker').contains(event.relatedTarget)) closeModelOptions();
+  });
+  document.addEventListener('pointerdown', (event) => {
+    if (!$('model-picker').contains(event.target)) closeModelOptions();
+  });
+  $('bot-model').addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    const list = $('model-options');
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      if (list.hidden) renderModelOptions('');
+      const options = [...list.querySelectorAll('[role="option"]')];
+      if (!options.length) return;
+      activeModelIndex = event.key === 'ArrowDown' ? (activeModelIndex + 1) % options.length : (activeModelIndex <= 0 ? options.length - 1 : activeModelIndex - 1);
+      options.forEach((option, index) => {
+        option.classList.toggle('is-active', index === activeModelIndex);
+        option.setAttribute('aria-selected', String(index === activeModelIndex));
+      });
+      const active = options[activeModelIndex];
+      $('bot-model').setAttribute('aria-activedescendant', active.id);
+      active.scrollIntoView({ block: 'nearest' });
+    } else if (event.key === 'Enter' && !list.hidden) {
+      event.preventDefault();
+      const option = list.querySelectorAll('[role="option"]')[activeModelIndex];
+      if (option) chooseModel(option);
+      else closeModelOptions();
+    } else if (event.key === 'Escape' || event.key === 'Tab') closeModelOptions();
+  });
   $('bot-form').addEventListener('submit', (event) => { event.preventDefault(); saveBot(); });
   $('bot-form').addEventListener('input', (event) => {
     if (event.target.id === 'credential-file') return;
     if (event.target.id === 'credential-input') $('credential-file-status').textContent = event.target.value ? '凭据已输入，内容已隐藏 · 待保存' : '未选择文件 · 最大 1 MB';
-    if (event.target.id === 'bot-model') renderEfforts();
+    if (event.target.id === 'bot-model') renderModelOptions(event.target.value);
     setDirty();
   });
   $('bot-form').addEventListener('change', (event) => {

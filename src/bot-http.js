@@ -79,7 +79,7 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
           if(!action&&method==='PATCH')return jsonOK(res,{data:store.put(await readBody(req),id)});
           if(!action&&method==='DELETE'){store.remove(id);res.writeHead(204);res.end();return;}
           if(action==='default'&&method==='POST')return jsonOK(res,store.setDefault(id));
-          if(action==='models'&&method==='GET')return jsonOK(res,await service.models(id));
+          if(action==='models'&&method==='GET')return jsonOK(res,await service.models(id,{force:true}));
           if(action==='check'&&method==='POST')return jsonOK(res,await service.check(id));
           if(action==='test'&&method==='POST'){const body=await readBody(req);return await invoke(req,res,id,'responses',{input:body.input,stream:false},true);}
           throw new BotError(405,'method_not_allowed','该操作不支持此 HTTP 方法。');
