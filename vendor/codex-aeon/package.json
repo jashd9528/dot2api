@@ -1,0 +1,91 @@
+{
+  "name": "magpie-codex-aeon",
+  "version": "0.1.0",
+  "description": "Codex Aeon provider plugin & live test console for Magpie — bridges OpenAI Responses, Chat Completions, and Anthropic Messages to Codex Cloud aeon_child threads via ThreadService/Attach (application/x-ndjson) and AddUserMessage.",
+  "type": "module",
+  "main": "./opencode.mjs",
+  "exports": {
+    "./server": "./opencode.mjs",
+    ".": "./index.mjs"
+  },
+  "files": [
+    "package.json",
+    "README.md",
+    "opencode.mjs",
+    "index.mjs",
+    "server.mjs",
+    "lib",
+    "page",
+    "panel",
+    "ui"
+  ],
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/codex-aeon.test.mjs"
+  },
+  "engines": {
+    "node": ">=22",
+    "magpie": ">=0.1.1340"
+  },
+  "keywords": [
+    "magpie",
+    "magpie-plugin",
+    "opencode",
+    "opencode-plugin",
+    "codex-aeon",
+    "codex",
+    "aeon_child",
+    "openai-responses"
+  ],
+  "license": "MIT",
+  "magpie": {
+    "name": "Codex Aeon",
+    "summary": {
+      "en": "Codex Aeon provider plugin for Magpie: bridges Codex Cloud aeon_child threads (ThreadService/Attach NDJSON + AddUserMessage) to native OpenAI Responses, Chat Completions, and Anthropic Messages with a built-in local proxy (127.0.0.1:14326) and live test UI.",
+      "zh": "Magpie 的 Codex Aeon 供应商插件：基于 Codex Cloud 的 aeon_child 线程（ThreadService/Attach 实时 NDJSON 流 + AddUserMessage），原生提供 OpenAI Responses、OpenAI 兼容与 Anthropic 兼容接口，并内置 127.0.0.1:14326 本地网关与可视化协议/模型测试台。"
+    },
+    "page": {
+      "title": "Codex Aeon",
+      "titles": {
+        "en": "Codex Aeon",
+        "zh": "Codex Aeon"
+      },
+      "file": "page/index.html",
+      "icon": "page/icon.svg",
+      "service": {
+        "port": 14326,
+        "option": "port"
+      },
+      "keepAlive": true
+    },
+    "panels": [
+      {
+        "slot": "provider",
+        "title": "Codex Aeon Test",
+        "titles": {
+          "en": "Codex Aeon Live Test",
+          "zh": "Codex Aeon 实时测试"
+        },
+        "file": "panel/index.html"
+      }
+    ],
+    "actions": [
+      {
+        "id": "open-console",
+        "menu": "provider",
+        "title": "Codex Aeon Console",
+        "titles": {
+          "en": "Open Codex Aeon Console",
+          "zh": "打开 Codex Aeon 控制台"
+        }
+      }
+    ],
+    "permissions": [
+      "providers:list"
+    ],
+    "options": {
+      "port": 14326
+    },
+    "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIj48cmVjdCB4PSI0IiB5PSI0IiB3aWR0aD0iOTIiIGhlaWdodD0iOTIiIHJ4PSIyMiIgZmlsbD0iIzE0MTgyNCIvPjxwYXRoIGQ9Ik01MCAyMEw3NyAzNVY2NUw1MCA4MEwyMyA2NVYzNVoiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzk4YThjMCIgc3Ryb2tlLXdpZHRoPSI1IiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTIzIDM1TDUwIDUwTDc3IDM1TTUwIDUwVjgwIiBmaWxsPSJub25lIiBzdHJva2U9IiM2MGE1ZmEiIHN0cm9rZS13aWR0aD0iNSIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PGNpcmNsZSBjeD0iNTAiIGN5PSI1MCIgcj0iNiIgZmlsbD0iI2ZmZmZmZiIvPjwvc3ZnPg=="
+  }
+}

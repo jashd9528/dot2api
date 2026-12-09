@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="csrf-token" content="__CSRF_TOKEN__">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Dot2API 本地 Bot 工作台：管理凭据、模型与 Dot 绑定。">
+  <title>Dot2API / Bot 工作台</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#workspace">跳到 Bot 配置</a>
+  <div class="app-shell">
+    <aside class="rail" aria-label="工作台导航">
+      <a class="brand-mark" href="#top" aria-label="Dot2API 首页"><span>D</span><i></i></a>
+      <span class="rail-rule" aria-hidden="true"></span>
+      <a class="rail-item active" href="#workspace" aria-label="Bot 工作台" title="Bot 工作台">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M12 3v4M8 12v3m8-3v3M9 17h6"/><circle cx="12" cy="3" r="1"/></svg><span>工作台</span>
+      </a>
+      <a class="rail-item" href="#integration" aria-label="API 接入" title="API 接入">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></svg><span>接入</span>
+      </a>
+      <a class="rail-item" href="#service" aria-label="后台服务" title="后台服务">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><path d="M7 7h.01M7 17h.01M12 7h5m-5 10h5"/></svg><span>服务</span>
+      </a>
+      <span class="rail-bottom" aria-hidden="true">LOCAL<br>CONTROL</span>
+    </aside>
+
+    <main class="main-shell" id="top">
+      <header class="topbar">
+        <a class="wordmark" href="#top">Dot2API<span class="wordmark-slash">/</span><span class="topbar-label">LOCAL WORKSPACE</span></a>
+        <div class="topbar-actions"><span class="service-indicator" id="service-indicator"><i class="status-light"></i><span id="service-state">正在读取服务</span></span><button type="button" class="button button-quiet button-compact" id="refresh-all"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M16 8a6 6 0 1 0 0 4M16 3v5h-5"/></svg>刷新</button></div>
+      </header>
+
+      <section class="page-heading" aria-labelledby="page-title">
+        <div><p class="eyebrow"><span class="mini-cross" aria-hidden="true">+</span> YOUR BOTS. YOUR CONTROL.</p><h1 id="page-title">Bot 工作台<span class="heading-period">.</span></h1><p class="page-description">连接本机身份，精确调度模型。每个 Bot，独立配置。</p></div>
+        <div class="strict-stamp"><span class="stamp-icon" aria-hidden="true">✓</span><div><strong>严格模型核验</strong><span>固定开启 · 不切换模型兜底</span></div><span class="stamp-lock" aria-hidden="true">ON</span></div>
+      </section>
+
+      <div class="page-alert" id="page-alert" role="alert" hidden></div>
+      <section class="metrics" aria-label="工作台概览">
+        <div class="metric"><span class="metric-index">01</span><div><span class="metric-label">BOT 总数</span><strong id="metric-total">—</strong></div><span class="metric-foot">独立配置</span></div>
+        <div class="metric"><span class="metric-index">02</span><div><span class="metric-label">已启用</span><strong id="metric-enabled">—</strong></div><span class="metric-foot">以保存状态为准</span></div>
+        <div class="metric"><span class="metric-index">03</span><div><span class="metric-label">默认路由</span><strong class="metric-name" id="metric-default">—</strong></div><span class="metric-foot">未指定 Bot 时使用</span></div>
+      </section>
+
+      <div class="workbench" id="workspace">
+        <aside class="bot-library panel" aria-labelledby="library-title">
+          <div class="panel-heading"><div><p class="section-kicker">REGISTRY</p><h2 id="library-title">我的 Bots <span class="count-badge" id="bot-count">—</span></h2></div><button type="button" class="square-button" id="new-bot" aria-label="新建 Bot" title="新建 Bot">+</button></div>
+          <div class="search-field"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg><label class="sr-only" for="bot-search">搜索 Bot 名称、ID 或模型</label><input id="bot-search" type="search" placeholder="查找 Bot…" autocomplete="off"></div>
+          <div id="bot-list" class="bot-list" aria-label="Bot 列表" aria-busy="true"><div class="list-empty"><span class="empty-symbol" aria-hidden="true">···</span><strong>正在读取 Bot</strong><p>连接本地管理服务。</p></div></div>
+          <div class="library-footer"><i class="tiny-square" aria-hidden="true"></i><span>凭据留在服务端<br>浏览器不持久保存 Token</span></div>
+        </aside>
+
+        <section class="editor panel" aria-labelledby="editor-title">
+          <header class="editor-heading"><div class="editor-identity"><span class="bot-avatar" aria-hidden="true" id="editor-avatar">+</span><div><p class="section-kicker" id="editor-kicker">BOT CONFIGURATION</p><h2 id="editor-title">新建 Bot</h2><p class="editor-subtitle" id="editor-subtitle">从一个独立的接入身份开始。</p></div></div><div class="editor-actions"><span class="unsaved-chip" id="unsaved-chip" hidden>未保存</span><button type="button" class="button button-quiet button-compact" id="set-default" disabled>设为默认</button><button type="button" class="icon-button delete-button" id="delete-bot" aria-label="删除当前 Bot" title="默认 Bot 保留；其他 Bot 可删除" disabled><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M3 5h14M7 5V3h6v2M5 5l1 12h8l1-12M8 8v6m4-6v6"/></svg></button></div></header>
+          <form id="bot-form" autocomplete="off">
+            <fieldset id="config-fields" class="form-fieldset">
+              <section class="form-section">
+                <div class="section-heading"><span class="step-number">01</span><h3>基本配置</h3><span class="section-caption">身份与运行状态</span></div>
+                <div class="basic-grid"><div class="field"><label for="bot-name">Bot 名称 <span class="required-mark">*</span></label><input id="bot-name" name="name" type="text" maxlength="80" value="My Dot" placeholder="例如：研发助手" required></div><div class="enabled-field"><label class="switch-label" for="bot-enabled"><span><strong>启用 Bot</strong><small>保存后生效</small></span><span class="switch"><input id="bot-enabled" name="enabled" type="checkbox" checked><span class="switch-track"></span></span></label></div></div>
+                <div class="field"><label>接入方式</label><div class="mode-picker" role="radiogroup" aria-label="Bot 接入方式">
+                  <label class="mode-card"><input type="radio" name="mode" value="local" checked><span class="mode-card-top"><span class="mode-code">01 / LOCAL</span><span class="radio-mark"></span></span><strong>本机 Codex</strong><small>使用服务端本机身份</small></label>
+                  <label class="mode-card"><input type="radio" name="mode" value="token"><span class="mode-card-top"><span class="mode-code">02 / TOKEN</span><span class="radio-mark"></span></span><strong>独立凭据</strong><small>粘贴 Token 或导入 JSON</small></label>
+                  <label class="mode-card"><input type="radio" name="mode" value="dot-link"><span class="mode-card-top"><span class="mode-code">03 / DOT LINK</span><span class="radio-mark"></span></span><strong>绑定 Dot</strong><small>完整链接 + 独立凭据来源</small></label>
+                </div></div>
+
+                <div class="inset-note" id="local-note"><span class="note-icon" aria-hidden="true">↳</span><p>使用服务端已配置的本机 Codex 凭据。浏览器不读取本机身份文件，也不展示凭据内容。</p></div>
+                <div id="dot-fields" class="dot-fields" hidden>
+                  <div class="field"><label for="dot-url">Dot 完整链接 <span class="required-mark">*</span></label><input id="dot-url" name="dotUrl" type="url" placeholder="https://chatgpt.com/dots/…" autocomplete="off" spellcheck="false" aria-describedby="dot-link-help"><p class="field-help" id="dot-link-help">链接只定位 Dot，不是登录凭据，不保证永久有效。只填写 Dot 定位链接，请勿把 Token 放进 URL 或 hash。</p></div>
+                  <div class="field"><label for="auth-source">Dot 凭据来源</label><select id="auth-source" name="authSource"><option value="local">local · 本机 Codex</option><option value="token">token · 独立凭据</option></select></div>
+                  <div class="binding-status tone-warning" id="binding-status" role="status"><span class="status-dot" aria-hidden="true"></span><span id="binding-text">待核验，尚未派发到该 Dot</span></div>
+                </div>
+
+                <div id="token-fields" class="credential-box" hidden>
+                  <div class="credential-heading"><strong>导入凭据</strong><span class="privacy-tag">仅本次提交</span></div>
+                  <div class="credential-grid"><div class="field"><label for="credential-format">内容格式</label><select id="credential-format"><option value="auto">自动识别</option><option value="token">access_token</option><option value="json">auth JSON</option></select></div><div class="field"><label for="credential-input">access_token 或 auth JSON</label><input id="credential-input" type="password" autocomplete="new-password" spellcheck="false" placeholder="粘贴凭据，内容始终隐藏" aria-describedby="credential-help credential-file-status"></div></div>
+                  <div class="file-input-row"><label class="file-picker" for="credential-file"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M10 13V3m-4 4 4-4 4 4M4 12v5h12v-5"/></svg><span>导入 .json 文件</span><input id="credential-file" type="file" accept=".json,application/json" aria-describedby="credential-file-status"></label><span id="credential-file-status" class="file-status" role="status">未选择文件 · 最大 1 MB</span><button type="button" id="clear-credential" class="text-button">清空</button></div>
+                  <p class="field-help" id="credential-help">编辑时留空会保留旧凭据；新建时可留空保存草稿。切换 Bot / 接入方式或提交保存后，输入立即清空。Token 不进入浏览器持久存储，也不会回显。</p>
+                </div>
+                <div class="credential-meta" id="credential-meta"><span class="status-dot" aria-hidden="true"></span><span id="credential-summary">保存后显示服务端凭据状态</span></div>
+              </section>
+
+              <section class="form-section">
+                <div class="section-heading"><span class="step-number">02</span><h3>模型与行为</h3><button type="button" class="text-button section-end" id="load-models" disabled>拉取实时模型 <span aria-hidden="true">↗</span></button></div>
+                <div class="model-grid"><div class="field"><label for="bot-model">精确模型 ID</label><input id="bot-model" name="model" type="text" list="model-options" autocomplete="off" spellcheck="false" maxlength="160" placeholder="先保存，再拉取模型；或填写精确 ID" aria-describedby="model-help"><datalist id="model-options"></datalist></div><div class="field"><label for="bot-effort">思考强度</label><select id="bot-effort" name="effort" aria-describedby="model-help"><option value="">模型默认</option><option value="none">none · 无</option><option value="minimal">minimal · 最低</option><option value="low">low · 低</option><option value="medium">medium · 中</option><option value="high">high · 高</option><option value="xhigh">xhigh · 极高</option></select></div></div>
+                <p class="field-help model-help" id="model-help">新建可先保存草稿。模型列表只来自服务端实时结果；模型为空时不发送生成测试。</p>
+                <div class="field"><label for="bot-instructions">系统说明 <span class="optional-mark">选填</span></label><textarea id="bot-instructions" name="instructions" rows="4" maxlength="32000" placeholder="定义角色、输出格式与工作偏好…"></textarea></div>
+                <div class="policy-note"><span class="policy-check" aria-hidden="true">✓</span><span><strong>严格核验已锁定</strong> · 以服务端审计证据为准，未通过不标记成功；不会自动换模型。</span></div>
+              </section>
+            </fieldset>
+            <footer class="form-footer"><span id="save-note" class="save-note">保存配置不会生成内容</span><div class="form-actions"><button class="button button-quiet" type="button" id="reset-form">重置</button><button class="button button-secondary" type="button" id="save-check">保存并验证凭据</button><button class="button button-primary" type="submit" id="save-bot">保存 Bot <span aria-hidden="true">↗</span></button></div></footer>
+          </form>
+        </section>
+      </div>
+
+      <section class="verification panel" aria-labelledby="verification-title">
+        <div class="panel-heading"><div><p class="section-kicker">VERIFY BEFORE YOU ROUTE</p><h2 id="verification-title">连接与响应验证</h2></div><span class="context-tag" id="test-context">尚未保存 Bot</span></div>
+        <div class="verification-grid">
+          <section class="connection-block" aria-labelledby="connection-title"><div class="block-heading"><span class="step-number">A</span><h3 id="connection-title">连接测试</h3><span class="quiet-tag">不生成</span></div><p class="block-description">只获取模型列表并检查凭据、绑定状态。不会发送提示词。</p><button type="button" id="check-connection" class="button button-secondary full-width" disabled>验证凭据与连接 <span aria-hidden="true">↗</span></button><div class="result-box" id="connection-result" role="status"><span class="result-label">CONNECTION</span><strong id="connection-status">等待验证</strong><p id="connection-message">保存 Bot 并配置凭据后，显式点击开始。</p><div id="connection-details" class="result-details" hidden></div></div></section>
+          <section class="generation-block" aria-labelledby="generation-title"><div class="block-heading"><span class="step-number">B</span><h3 id="generation-title">发送测试消息</h3><span class="quiet-tag">会生成</span></div><label class="sr-only" for="test-input">测试消息内容</label><textarea id="test-input" rows="2" maxlength="16000" aria-describedby="test-help">Reply with exactly: BOT-OK</textarea><div class="test-action-row"><p class="field-help" id="test-help">仅点击按钮才生成。使用当前已保存的配置。</p><button type="button" id="send-test" class="button button-primary" disabled>发送测试消息 <span aria-hidden="true">↗</span></button></div><div class="test-output" id="test-output" role="status"><div class="test-output-heading"><span class="result-label">RESPONSE / AUDIT</span><span id="test-result-status">尚未发送</span></div><pre id="test-response">响应与模型核验证据将在这里显示。</pre><dl class="audit-grid" id="test-audit" hidden></dl><p id="test-error" class="inline-error" hidden></p></div></section>
+        </div>
+      </section>
+
+      <div class="bottom-grid">
+        <section class="integration panel" id="integration" aria-labelledby="integration-title"><div class="panel-heading"><div><p class="section-kicker">OPENAI-COMPATIBLE</p><h2 id="integration-title">接入你的应用</h2></div><span class="index-label">/ 03</span></div><p class="block-description">使用本地 API 地址，通过请求头选择已保存的 Bot。</p><div class="copy-field"><div><span class="copy-label">BASE URL</span><code id="api-base-url">http://127.0.0.1:14326/v1</code></div><button type="button" class="icon-button" data-copy="api-base-url" aria-label="复制 API Base URL" title="复制 API Base URL"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg></button></div><div class="copy-field"><div><span class="copy-label">BOT HEADER</span><code id="bot-header">x-dot2api-bot: &lt;保存后获取 ID&gt;</code></div><button type="button" class="icon-button" id="copy-bot-header" data-copy="bot-header" aria-label="复制当前 Bot 请求头" title="复制 Bot 请求头" disabled><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M12 4V3H3v9h1"/></svg></button></div><p class="field-help" id="api-auth-note">正在读取 API 鉴权要求。上游 Token 只在凭据区域提交，请勿放进地址或 hash。</p></section>
+        <section class="service-panel panel" id="service" aria-labelledby="service-title"><div class="panel-heading"><div><p class="section-kicker">BACKGROUND PROCESS</p><h2 id="service-title">后台服务</h2></div><span class="index-label">/ 04</span></div><p class="block-description">关闭页面不停止服务。以下命令仅展示与复制，请在终端执行。</p><div class="command-list"><div class="command-row"><span>启动</span><code id="command-start">node scripts/dot2api.mjs start</code><button type="button" class="text-button" data-copy="command-start" aria-label="复制启动服务命令">复制</button></div><div class="command-row"><span>状态</span><code id="command-status">node scripts/dot2api.mjs status</code><button type="button" class="text-button" data-copy="command-status" aria-label="复制查看服务状态命令">复制</button></div><div class="command-row"><span>停止</span><code id="command-stop">node scripts/dot2api.mjs stop</code><button type="button" class="text-button" data-copy="command-stop" aria-label="复制停止服务命令">复制</button></div></div><dl class="system-facts"><div><dt>PID</dt><dd id="system-pid">—</dd></div><div><dt>VERSION</dt><dd id="system-version">—</dd></div><div><dt>BACKEND</dt><dd id="system-backend">—</dd></div><div class="instance-fact"><dt>INSTANCE</dt><dd id="system-instance">—</dd></div></dl></section>
+      </div>
+      <footer class="page-footer"><span><i class="tiny-square" aria-hidden="true"></i> Dot2API <span class="footer-divider">/</span> 本地 Bot 控制平面</span><span id="last-synced">尚未同步</span></footer>
+    </main>
+  </div>
+  <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title" aria-describedby="confirm-message"><div class="dialog-content"><p class="section-kicker">CONFIRM ACTION</p><h2 id="confirm-title">确认操作</h2><p id="confirm-message"></p><div class="dialog-actions"><button type="button" class="button button-secondary" id="confirm-cancel" autofocus>取消</button><button type="button" class="button button-primary" id="confirm-accept">确认</button></div></div></dialog>
+  <noscript><div class="noscript-message">请启用 JavaScript 以使用 Bot 管理工作台。此页使用本地脚本，不请求外部依赖。</div></noscript>
+</body>
+</html>

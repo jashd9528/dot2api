@@ -1,0 +1,16 @@
+{
+  "name": "dot2api",
+  "version": "4.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Bot console and OpenAI-compatible API for Codex Cloud ASB, with per-Bot credentials and strict upstream identity checks.",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node --test test/bot-system.test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "cli": "node scripts/dot2api.mjs",
+    "doctor": "node scripts/dot2api.mjs doctor"
+  },
+  "engines": { "node": ">=22" }
+}

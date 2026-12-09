@@ -1,0 +1,16 @@
+{
+  "host": "127.0.0.1",
+  "port": 14326,
+  "backend": "aeon",
+  "apiKey": null,
+  "requestTimeoutMs": 120000,
+  "defaults": { "model": "gpt-6-luna", "effort": "high" },
+  "aeon": { "defaultModel": "gpt-6-luna" },
+  "audit": { "mode": "strict", "retries": 1, "requireModelEvidence": false },
+  "agents": {
+    "planner": { "model": "gpt-6.2-astra", "effort": "ultra" },
+    "executor": { "model": "gpt-6.1-sol", "effort": "max" },
+    "reviewer": { "model": "gpt-6-astra", "effort": "high" },
+    "default": { "model": "gpt-6.2-astra", "effort": "high" }
+  }
+}
