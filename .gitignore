@@ -6,3 +6,4 @@ logs/
 _schema/
 _ts/
 dot2api.local.json
+.playwright-mcp/

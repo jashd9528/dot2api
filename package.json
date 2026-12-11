@@ -7,7 +7,7 @@
   "main": "src/server.js",
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test test/bot-system.test.mjs",
+    "test": "node --test test/*.test.mjs",
     "smoke": "node scripts/smoke.mjs",
     "cli": "node scripts/dot2api.mjs",
     "doctor": "node scripts/dot2api.mjs doctor"

@@ -31,6 +31,8 @@ import {
   parseAnthropicRequest,
   parseChatRequest,
   parseResponsesRequest,
+  protocolErrorResponse,
+  resolveRequestServiceTier,
 } from "./lib/translator.mjs"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
@@ -353,9 +355,7 @@ export function createDotGateway({
             body.model || s.models.find((m) => m.selected)?.id || "gpt-6.2-sol",
           )
           const effort = normalizeEffort(body.effort, "low")
-          const defaultTier = normalizeServiceTier(s.defaultServiceTier, null)
-          const rawTier = body.serviceTier !== undefined ? body.serviceTier : body.service_tier
-          const requestedServiceTier = normalizeServiceTier(rawTier, defaultTier)
+          const requestedServiceTier = resolveRequestServiceTier(body, { defaultServiceTier: s.defaultServiceTier })
           let appliedServiceTier = requestedServiceTier
           const t0 = Date.now()
           let ttft = null
@@ -435,9 +435,7 @@ export function createDotGateway({
           const s = store.get()
           const model = stripProviderPrefix(body.model || "gpt-6.2-astra")
           const effort = normalizeEffort(body.effort, s.defaultEffort || "ultra")
-          const defaultTier = normalizeServiceTier(s.defaultServiceTier, null)
-          const rawTier = body.serviceTier !== undefined ? body.serviceTier : body.service_tier
-          const requestedServiceTier = normalizeServiceTier(rawTier, defaultTier)
+          const requestedServiceTier = resolveRequestServiceTier(body, { defaultServiceTier: s.defaultServiceTier })
           let appliedServiceTier = requestedServiceTier
           const prompt = String(body.prompt || "Reply with exactly: PONG").trim() || "Reply with exactly: PONG"
           const reasoningSummary = body.reasoningSummary !== false
@@ -565,7 +563,7 @@ export function createDotGateway({
         const s = store.get()
         const selected = s.models.filter((m) => m.selected)
         const list = selected.length ? selected : s.models.length ? s.models : DEFAULT_MODELS
-        return sendJSON(res, 200, buildModelsListResponse(list))
+        return sendJSON(res, 200, buildModelsListResponse(list, { extendedContext: s.maxContextWindow === true }))
       }
 
       if (
@@ -615,7 +613,8 @@ export function createDotGateway({
     } catch (err) {
       if (!res.headersSent) {
         const status = err?.httpStatus && err.httpStatus >= 400 && err.httpStatus < 600 ? err.httpStatus : 500
-        sendJSON(res, status, { error: { message: err?.message || String(err), type: "server_error" } })
+        const errorRes = protocolErrorResponse(err, status)
+        sendJSON(res, errorRes.status, await errorRes.json(), req)
       } else if (!res.writableEnded) {
         res.end()
       }
@@ -634,22 +633,21 @@ export async function startServer({
   const actualPort = Number.isInteger(port) && port >= 0 && port < 65536 ? port : DEFAULT_LOCAL_PORT
   const gw = createDotGateway({ port: actualPort, host, statePath })
 
-  await new Promise((resolve, reject) => {
-    const onError = (err) => {
-      if (err?.code === "EADDRINUSE" && silentOnBusy) {
-        resolve({ reused: true, port: actualPort })
-        return
-      }
-      reject(err)
-    }
-    gw.server.once("error", onError)
-    gw.server.listen(actualPort, host, () => {
-      gw.server.off("error", onError)
-      resolve({ reused: false, port: gw.server.address().port })
+  try {
+    await new Promise((resolve, reject) => {
+      const onError = (err) => reject(err)
+      gw.server.once("error", onError)
+      gw.server.listen(actualPort, host, () => {
+        gw.server.off("error", onError)
+        resolve()
+      })
     })
-  })
+  } catch (err) {
+    if (err?.code === "EADDRINUSE" && silentOnBusy) return null
+    throw err
+  }
 
-  const boundPort = gw.server.address()?.port ?? actualPort
+  const boundPort = gw.server.address().port
   return { ...gw, port: boundPort }
 }
 

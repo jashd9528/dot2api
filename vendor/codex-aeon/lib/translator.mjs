@@ -1,17 +1,39 @@
 import crypto from "node:crypto"
-import { normalizeEffort, normalizeServiceTier, stripProviderPrefix } from "./constants.mjs"
+import { advertisedContext, isImageGenerationModel, normalizeEffort, normalizeServiceTier, stripProviderPrefix, toMagpieServiceTiers } from "./constants.mjs"
 import { executeAeonChildStream, defaultSessionManager } from "./aeon-client.mjs"
 
-function resolveRequestServiceTier(body, defaults = {}) {
-  const fallback = normalizeServiceTier(defaults.defaultServiceTier, null)
-  const explicit = body?.service_tier !== undefined
-    ? body.service_tier
-    : body?.serviceTier !== undefined
-      ? body.serviceTier
-      : body?.speed !== undefined
-        ? body.speed
-        : defaults.headerServiceTier
-  return normalizeServiceTier(explicit, fallback)
+export function resolveRequestServiceTier(body, defaults = {}) {
+  const unset = Symbol("unset")
+  for (const raw of [body?.service_tier, body?.serviceTier, body?.speed, defaults.headerServiceTier, defaults.defaultServiceTier]) {
+    if (typeof raw === "string" && raw.trim().toLowerCase() === "auto") continue
+    const tier = normalizeServiceTier(raw, unset)
+    if (tier !== unset) return tier
+  }
+  return null
+}
+
+function readOutputSchema(format, schema, param) {
+  if (format?.type !== "json_schema") return undefined
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) {
+    throw Object.assign(new Error(param + " must be a JSON object."), {
+      httpStatus: 400, code: "invalid_json_schema", param,
+    })
+  }
+  return schema
+}
+
+export function protocolErrorResponse(error, fallbackStatus = 502) {
+  const status = Number.isInteger(error?.httpStatus) && error.httpStatus >= 400 && error.httpStatus < 600
+    ? error.httpStatus : fallbackStatus
+  const type = status === 400 ? "invalid_request_error"
+    : status === 401 ? "authentication_error"
+    : status === 403 ? "permission_error" : "server_error"
+  return Response.json({ error: {
+    message: status === 403 ? "Upstream denied this account or request" : error?.message || "Protocol request failed",
+    type,
+    ...(error?.code ? { code: error.code } : {}),
+    ...(error?.param ? { param: error.param } : {}),
+  } }, { status })
 }
 
 const DEFAULT_TOOL_BASE_INSTRUCTIONS =
@@ -105,11 +127,11 @@ function hashText(s) {
   return crypto.createHash("sha256").update(String(s || "")).digest("hex").slice(0, 20)
 }
 
-function computeConfigFingerprint({ model, serviceTier, baseInstructions, developerInstructions, dynamicTools }) {
+function computeConfigFingerprint({ model, effort, serviceTier, baseInstructions, developerInstructions, dynamicTools }) {
   const toolSig = Array.isArray(dynamicTools)
     ? dynamicTools.map((t) => `${t.function?.name || ""}:${JSON.stringify(t.function?.inputSchema || {}).length}`).join(",")
     : ""
-  return hashText(`${model}\0${serviceTier || ""}\0${baseInstructions || ""}\0${developerInstructions || ""}\0${toolSig}`)
+  return hashText(`${model}\0${effort || ""}\0${serviceTier || ""}\0${baseInstructions || ""}\0${developerInstructions || ""}\0${toolSig}`)
 }
 
 function serializeTurnForHash(t) {
@@ -326,13 +348,11 @@ export function parseResponsesRequest(body, defaults = {}) {
     toolChoiceHint,
   )
 
-  const outputSchema =
-    body?.text?.format?.type === "json_schema" && body.text.format.schema && typeof body.text.format.schema === "object"
-      ? body.text.format.schema
-      : undefined
+  const outputSchema = readOutputSchema(body?.text?.format, body?.text?.format?.schema, "text.format.schema")
 
   const configFingerprint = computeConfigFingerprint({
     model,
+    effort,
     serviceTier,
     baseInstructions,
     developerInstructions,
@@ -424,13 +444,11 @@ export function parseChatRequest(body, defaults = {}) {
     toolChoiceHint,
   )
 
-  const outputSchema =
-    body?.response_format?.type === "json_schema" && body.response_format.json_schema?.schema
-      ? body.response_format.json_schema.schema
-      : undefined
+  const outputSchema = readOutputSchema(body?.response_format, body?.response_format?.json_schema?.schema, "response_format.json_schema.schema")
 
   const configFingerprint = computeConfigFingerprint({
     model,
+    effort,
     serviceTier,
     baseInstructions,
     developerInstructions,
@@ -528,6 +546,7 @@ export function parseAnthropicRequest(body, defaults = {}) {
 
   const configFingerprint = computeConfigFingerprint({
     model,
+    effort,
     serviceTier,
     baseInstructions,
     developerInstructions,
@@ -675,6 +694,12 @@ export async function executeProtocolRequest(
     onComplete,
     onDebugEvent,
     explicitThreadId,
+    persistent = false,
+    onThreadReady,
+    onBeforeSubmit,
+    onAdmission,
+    onBeforeToolResult,
+    onToolResult,
   } = {},
 ) {
   const respId = `resp_${crypto.randomBytes(12).toString("hex")}`
@@ -702,6 +727,12 @@ export async function executeProtocolRequest(
     fetchImpl,
     signal,
     onDebugEvent,
+    persistent,
+    onThreadReady,
+    onBeforeSubmit,
+    onAdmission,
+    onBeforeToolResult,
+    onToolResult,
   }
 
   const saveCompletedConversation = (threadId, effectiveModel, appliedServiceTier, text, toolCalls) => {
@@ -753,17 +784,18 @@ export async function executeProtocolRequest(
         usage = ev.usage || usage
         effectiveModel = ev.effectiveModel || effectiveModel
         if ("serviceTier" in ev) appliedServiceTier = ev.serviceTier
-        turnError = ev.error
+        if (ev.error || ev.errorHttpStatus) turnError = {
+          message: ev.errorHttpStatus === 403 ? "Upstream denied this account or request" : ev.error,
+          httpStatus: ev.errorHttpStatus, code: ev.errorCode,
+        }
       }
     }
 
     if (!text && fallbackText && toolCalls.length === 0) text = fallbackText
-    if (turnError) {
-      return Response.json({ error: { message: turnError, type: "server_error" } }, { status: 502 })
-    }
+    if (turnError) return protocolErrorResponse(turnError)
 
     saveCompletedConversation(threadId, effectiveModel, appliedServiceTier, text, toolCalls)
-    onComplete?.({ model: effectiveModel, serviceTier: appliedServiceTier, usage, text, reasoningText, toolCalls, threadId })
+    onComplete?.({ responseId: parsed.protocol === "responses" ? respId : null, model: effectiveModel, serviceTier: appliedServiceTier, usage, text, reasoningText, toolCalls, threadId })
 
     if (parsed.protocol === "responses") {
       const payload = buildResponsesObject({
@@ -1272,7 +1304,9 @@ export async function executeProtocolRequest(
             usage = ev.usage || usage
             effectiveModel = ev.effectiveModel || effectiveModel
             if ("serviceTier" in ev) appliedServiceTier = ev.serviceTier
-            if (ev.error) throw new Error(ev.error)
+            if (ev.error || ev.errorHttpStatus) throw Object.assign(new Error(ev.error), {
+              httpStatus: ev.errorHttpStatus, code: ev.errorCode,
+            })
           }
         }
 
@@ -1317,7 +1351,7 @@ export async function executeProtocolRequest(
         closeTextIfOpen()
 
         saveCompletedConversation(threadId, effectiveModel, appliedServiceTier, text, toolCalls)
-        onComplete?.({ model: effectiveModel, serviceTier: appliedServiceTier, usage, text, reasoningText, toolCalls, threadId })
+        onComplete?.({ responseId: parsed.protocol === "responses" ? respId : null, model: effectiveModel, serviceTier: appliedServiceTier, usage, text, reasoningText, toolCalls, threadId })
 
         if (parsed.protocol === "responses") {
           const doneResp = buildResponsesObject({
@@ -1373,13 +1407,16 @@ export async function executeProtocolRequest(
           emit(sse("message_stop", { type: "message_stop" }))
         }
       } catch (err) {
-        const msg = err?.message || String(err)
+        const result = await protocolErrorResponse(err).json()
+        const error = result.error
         if (parsed.protocol === "responses") {
-          emit(sse("error", { type: "error", message: msg, code: "server_error" }))
+          emit(sse("error", { type: "error", message: error.message, code: error.code || error.type }))
         } else if (parsed.protocol === "anthropic") {
-          emit(sse("error", { type: "error", error: { type: "api_error", message: msg } }))
+          emit(sse("error", { type: "error", error: {
+            type: error.type === "server_error" ? "api_error" : error.type, message: error.message,
+          } }))
         } else {
-          emit(sse("", { error: { message: msg, type: "server_error" } }))
+          emit(sse("", { error }))
           emit(sse("", "[DONE]"))
         }
       } finally {
@@ -1399,21 +1436,29 @@ export async function executeProtocolRequest(
   })
 }
 
-export function buildModelsListResponse(models) {
+export function buildModelsListResponse(models, { extendedContext = false } = {}) {
   const now = Math.floor(Date.now() / 1000)
   return {
     object: "list",
-    data: models.map((m) => ({
+    data: models.map((m) => {
+      const imageModel = isImageGenerationModel(m.id)
+      const tiers = imageModel ? [] : toMagpieServiceTiers(m.serviceTiers)
+      return {
       id: m.id,
       object: "model",
       created: now,
       owned_by: "codex-aeon",
       display_name: m.name || `Codex Aeon · ${m.displayName || m.id}`,
       name: m.name || `Codex Aeon · ${m.displayName || m.id}`,
-      context_length: m.context || 272000,
-      max_output_tokens: m.output || 128000,
-      supported_reasoning_efforts: m.efforts || ["low", "medium", "high", "xhigh", "max"],
-      supported_service_tiers: m.serviceTiers || ["fast"],
-    })),
+      ...(!imageModel ? {
+        context_length: advertisedContext(m, extendedContext),
+        max_output_tokens: m.output || 128000,
+      } : {}),
+      supported_reasoning_efforts: imageModel ? [] : (m.efforts || ["low", "medium", "high", "xhigh", "max"]),
+      supported_service_tiers: imageModel ? [] : (m.serviceTiers || ["fast"]),
+      fast: tiers.includes("priority"),
+      serviceTiers: tiers,
+      }
+    }),
   }
 }

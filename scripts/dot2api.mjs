@@ -201,7 +201,7 @@ async function managementSession(state) {
   if (response.status !== 200 || !isToken(response.body?.csrfToken)) throw new CliError(`Local management metadata failed (HTTP ${response.status}); a loopback-accessible bind is required.`);
   if (response.body.pid !== state.record.pid || response.body.instanceId !== state.record.instanceId) throw conflict(state.endpoint, "management identity changed");
   assertUnchanged(state.record);
-  return { ...state, csrfToken: response.body.csrfToken };
+  return { ...state, csrfToken: response.body.csrfToken, apiKeyRequired: response.body.authRequiredForApi === true };
 }
 async function managedRequest(session, pathname, options = {}) {
   assertUnchanged(session.record);
@@ -350,22 +350,36 @@ function printBots(payload) {
     const credential = isObject(bot.credential) ? bot.credential : {};
     const configured = credential.configured === true ? "yes" : credential.configured === false ? "no" : "unknown";
     const source = ["local", "token"].includes(credential.source) ? credential.source : "unknown";
-    console.log(`INFO  Bot ${display(bot.id)}${bot.id === payload.defaultBotId ? " [default]" : ""}: ${display(bot.name)} mode=${display(bot.mode)} enabled=${bot.enabled === true} credentials configured=${configured} source=${source} dot=${display(bot.dot?.status)}`);
+    console.log(`INFO  Bot ${display(bot.id)}${bot.id === payload.defaultBotId ? " [default]" : ""}: ${display(bot.name)} mode=${display(bot.mode)} enabled=${bot.enabled === true} credentials configured=${configured} source=${source}`);
   }
 }
 async function doctor() {
   console.log(`PASS  Node ${process.version} (required >=22); ${process.platform}/${os.arch()}`);
   console.log(`INFO  Backend=${display(config.backend)}; /v1 API key configured=${Boolean(config.apiKey)}`);
+  const imageKeyConfigured=Boolean(process.env.DOT2API_IMAGE_API_KEY?.trim());
+  const imageReady=Boolean(config.apiKey)&&imageKeyConfigured;
+  console.log(`INFO  Image API configuration for this shell=${imageReady?"ready":"disabled"} (official OpenAI; upstream entitlement not checked).`);
+  if(imageKeyConfigured&&!config.apiKey)console.log("WARN  Image API requires a separate local DOT2API_API_KEY before the service can start.");
+  if(config.backend==="aeon")console.log("INFO  Local workspace writes are not provided by this ASB HTTP mode. Codex client workspace/approval settings are separate.");
   let state;
   try {
     state = await verifiedRuntime();
     console.log(`PASS  Service ${state.endpoint.base}: identity verified, version=${display(state.health.version)} backend=${display(state.health.backend)}`);
     const session = await managementSession(state);
     console.log("PASS  Local management: /api/system identity + CSRF metadata available");
+    console.log(`INFO  Client Base URL: ${state.endpoint.base}/v1; running instance requires API key=${session.apiKeyRequired}`);
+    if(state.endpoint.base!==configuredEndpoint.base){
+      const availability=await tcpAvailability(configuredEndpoint);
+      const detail={free:"no TCP listener",occupied:"a TCP listener is present; ownership is unverified",uncertain:"TCP status is uncertain"};
+      console.log(`WARN  Configured address ${configuredEndpoint.base} differs from the running instance (${detail[availability]}). Use the verified Client Base URL.`);
+    }
     printBots(await managedRequest(session, "/api/bots"));
   } catch (error) {
     console.log(`WARN  Service/management: ${display(error.message)}`);
     console.log("INFO  Bots: credentials configured=unknown until managed metadata is available.");
+    const portState=await tcpAvailability(configuredEndpoint);
+    const detail={free:"no TCP listener",occupied:"TCP listener present; no process was adopted or stopped",uncertain:"TCP status could not be determined"};
+    console.log(`INFO  Configured address ${configuredEndpoint.base}: ${detail[portState]}.`);
     legacyDiagnostic();
     process.exitCode = 1;
   }
@@ -461,7 +475,7 @@ function usage() {
   start|restart [--open] [--wait-seconds N]  Detached Node service; identity + management readiness
   stop [--wait-seconds N]                  Matching runtime + health -> token-authenticated shutdown
   status                                  Runtime identity and health only
-  doctor                                  Node, service, Bot credential metadata; no generation
+  doctor                                  Node, service/port, Bot and image metadata; no generation
   open [--print]                          Open the management UI (or only print its URL)
   bots [list|models <id>|check <id>|test <id> <input>|default <id>]
   audit <model1,model2> | probe <models>    Explicit upstream generation/audit

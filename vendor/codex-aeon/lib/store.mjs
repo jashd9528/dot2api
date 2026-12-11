@@ -2,7 +2,7 @@ import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import crypto from "node:crypto"
-import { DEFAULT_LOCAL_PORT, DEFAULT_MODELS, ICON_DATA_URI, PROVIDER_ID, PROVIDER_NAME, normalizeServiceTier } from "./constants.mjs"
+import { DEFAULT_LOCAL_PORT, DEFAULT_MODELS, DEFAULT_IMAGE_MODELS, ICON_DATA_URI, PROVIDER_ID, PROVIDER_NAME, normalizeEffort, normalizeModelContextWindow, normalizeServiceTier, getModelContextWindow } from "./constants.mjs"
 
 export function defaultStatePath() {
   if (process.env.CODEX_AEON_STATE_PATH?.trim()) {
@@ -34,8 +34,9 @@ export function defaultState(port = DEFAULT_LOCAL_PORT) {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     icon: ICON_DATA_URI,
     iconPreset: "cube",
-    defaultEffort: "ultra",
+    defaultEffort: "max",
     defaultServiceTier: "",
+    maxContextWindow: false,
     reasoningSummary: true,
     warmThreadPool: true,
     requireCallerKey: false,
@@ -51,7 +52,7 @@ export function defaultState(port = DEFAULT_LOCAL_PORT) {
         createdAt: new Date().toISOString(),
       },
     ],
-    models: DEFAULT_MODELS.map((m) => ({
+    models: [...DEFAULT_MODELS, ...DEFAULT_IMAGE_MODELS].map((m) => ({
       ...m,
       selected: true,
       usageCount: 0,
@@ -80,9 +81,26 @@ export class StateStore {
           ...parsed,
           port: parsed.port || this.port,
           accounts: Array.isArray(parsed.accounts) && parsed.accounts.length > 0 ? parsed.accounts : base.accounts,
-          models: Array.isArray(parsed.models) && parsed.models.length > 0 ? parsed.models : base.models,
+          models: Array.isArray(parsed.models) && parsed.models.length > 0
+            ? parsed.models.map((model) => {
+                const canonical = base.models.find((entry) => entry.id === model.id)
+                if (!canonical) return model
+                return {
+                  ...canonical,
+                  ...model,
+                  context: getModelContextWindow(model.id),
+                  efforts: canonical.efforts || model.efforts,
+                }
+              })
+            : base.models,
           customModels: Array.isArray(parsed.customModels) ? parsed.customModels : [],
           usageHistory: Array.isArray(parsed.usageHistory) ? parsed.usageHistory.slice(-200) : [],
+        }
+        merged.defaultEffort = normalizeEffort(merged.defaultEffort, "max")
+        merged.maxContextWindow = parsed.maxContextWindow === true
+        for (const model of merged.models) {
+          if (Array.isArray(model.efforts)) model.efforts = [...new Set(model.efforts.map((effort) => normalizeEffort(effort)).filter((effort) => effort !== "medium" || model.efforts.includes("medium")))].filter((effort) => effort !== "ultra")
+          if (model.image && model.id === "gpt-image-2") model.efforts = []
         }
         if (!merged.accounts.some((a) => a.active)) {
           merged.accounts[0].active = true
@@ -125,10 +143,11 @@ export class StateStore {
       s.icon = patch.icon.trim()
     }
     if (typeof patch.iconPreset === "string") s.iconPreset = patch.iconPreset.slice(0, 32)
-    if (typeof patch.defaultEffort === "string") s.defaultEffort = patch.defaultEffort
+    if (typeof patch.defaultEffort === "string") s.defaultEffort = normalizeEffort(patch.defaultEffort, s.defaultEffort || "max")
     if (patch.defaultServiceTier !== undefined) {
       s.defaultServiceTier = normalizeServiceTier(patch.defaultServiceTier, null) || ""
     }
+    if (typeof patch.maxContextWindow === "boolean") s.maxContextWindow = patch.maxContextWindow
     if (typeof patch.reasoningSummary === "boolean") s.reasoningSummary = patch.reasoningSummary
     if (typeof patch.warmThreadPool === "boolean") s.warmThreadPool = patch.warmThreadPool
     if (typeof patch.requireCallerKey === "boolean") s.requireCallerKey = patch.requireCallerKey
@@ -182,7 +201,7 @@ export class StateStore {
       name: cleanName.startsWith("Codex Aeon") ? cleanName : `Codex Aeon · ${cleanName}`,
       context: 272000,
       output: 128000,
-      efforts: ["low", "medium", "high", "xhigh", "max", "ultra"],
+      efforts: ["low", "medium", "high", "xhigh", "max"],
       defaultEffort: "medium",
       family: "custom",
       latest: true,

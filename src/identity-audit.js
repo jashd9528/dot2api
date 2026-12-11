@@ -8,6 +8,7 @@ export function redactSecrets(value) {
 export class IdentityAudit {
   constructor(expectedModel, expectedEffort) {
     this.expectedModel=expectedModel; this.expectedEffort=expectedEffort;
+    this.tierReports=new Set();
     this.observedModel=null; this.observedEffort=null; this.sources=new Set(); this.conflicts=[]; this.events=0;
     this.turnId=null;this.threadId=null;this.terminal=false;this.failed=false;this.toolCalls=0;this.foreignToolCalls=0;
   }
@@ -22,6 +23,12 @@ export class IdentityAudit {
     if(typeof value!=='string'||!value.trim())return;
     value=value.trim();this.observedEffort=value;this.sources.add(source);
     if(value!==this.expectedEffort)this.conflicts.push({field:'effort',expected:this.expectedEffort,observed:value,source});
+  }
+  tier(value){
+    if(value&&typeof value==='object')value=Object.hasOwn(value,'null')?'default':value.string;
+    if(typeof value!=='string')return;
+    const tier=value.trim().toLowerCase();
+    if(['priority','fast','flex','ultrafast','default'].includes(tier))this.tierReports.add(tier==='priority'?'fast':tier);
   }
   current(p){return !!this.turnId&&p?.turnId===this.turnId&&(!this.threadId||!p.threadId||p.threadId===this.threadId);}
   /** Structured server fields only: configurationUpdate / modelRerouted / turnCompleted / error. */
@@ -52,18 +59,23 @@ export class IdentityAudit {
       if(kind==='configurationUpdate'){
         this.model(p.model,'configurationUpdate');
         this.effort(p.reasoning?.effort??p.effort,'configurationUpdate');
+        this.tier(p.serviceTier??p.service_tier);
       }
       if(kind==='rawResponseItemCompleted'){
         const cfg=p.item?.configurationUpdate;
-        if(cfg){this.model(cfg.model,'configurationUpdate');this.effort(cfg.reasoning?.effort,'configurationUpdate');}
+        if(cfg){this.model(cfg.model,'configurationUpdate');this.effort(cfg.reasoning?.effort,'configurationUpdate');this.tier(cfg.serviceTier??cfg.service_tier);}
       }
     }
   }
   verdict(){
-    const pass=!!this.observedModel&&this.observedModel===this.expectedModel&&!this.conflicts.length&&!this.failed;
+    const modelVerified=!!this.observedModel&&this.observedModel===this.expectedModel&&!this.conflicts.some(c=>c.field==='model');
+    const effortVerified=!!this.observedEffort&&this.observedEffort===this.expectedEffort&&!this.conflicts.some(c=>c.field==='effort');
+    const pass=modelVerified&&effortVerified&&!this.failed;
     return {pass,requestedModel:this.expectedModel,requestedEffort:this.expectedEffort,observedModel:this.observedModel,observedEffort:this.observedEffort,
-      modelVerified:pass,effortVerified:!!this.observedEffort&&this.observedEffort===this.expectedEffort,evidenceSource:[...this.sources],
-      reason:this.failed?'upstream_failed':this.conflicts.length?'mismatch':this.observedModel?'consistent':'missing_upstream_identity',
+      observedServiceTier:this.tierReports.size===1?[...this.tierReports][0]:null,
+      serviceTierEvidence:this.tierReports.size>1?'conflicting':this.tierReports.size===1?'current-turn-configuration':'missing',
+      modelVerified,effortVerified,evidenceSource:[...this.sources],
+      reason:this.failed?'upstream_failed':this.conflicts.length?'mismatch':pass?'consistent':'missing_upstream_identity',
       conflicts:this.conflicts.slice(0,10),events:this.events,turnId:this.turnId,threadId:this.threadId,terminal:this.terminal,failed:this.failed,toolCalls:this.toolCalls,foreignToolCalls:this.foreignToolCalls,
       textEvidenceAccepted:false};
   }

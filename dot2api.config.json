@@ -6,7 +6,7 @@
   "requestTimeoutMs": 120000,
   "defaults": { "model": "gpt-6-luna", "effort": "high" },
   "aeon": { "defaultModel": "gpt-6-luna" },
-  "audit": { "mode": "strict", "retries": 1, "requireModelEvidence": false },
+  "audit": { "mode": "strict", "requireModelEvidence": true },
   "agents": {
     "planner": { "model": "gpt-6.2-astra", "effort": "ultra" },
     "executor": { "model": "gpt-6.1-sol", "effort": "max" },

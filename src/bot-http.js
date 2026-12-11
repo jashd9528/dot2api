@@ -13,7 +13,7 @@ export async function readBody(req,maxBytes=1024*1024) {
   let value;try{value=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new BotError(400,'invalid_json','JSON 格式有误。');}
   if(!value||typeof value!=='object'||Array.isArray(value))throw new BotError(422,'invalid_body','请求体应为 JSON 对象。');return value;
 }
-export function createBotHttp({config,store,service,runtime,shutdown}) {
+export function createBotHttp({config,store,service,imageService,oauthLogin,runtime,shutdown}) {
   const csrf=crypto.randomBytes(24).toString('hex');const publicDir=path.join(config.root,'public');
   const baseUrl=`http://${config.host==='::1'?'[::1]':config.host}:${config.port}`;
   const hosts=new Set([`127.0.0.1:${config.port}`,`localhost:${config.port}`,`[::1]:${config.port}`,`${config.host}:${config.port}`]);
@@ -21,7 +21,8 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
   const jsonOK=(res,value)=>json(res,200,value);
   function originGuard(req) {
     if(!hosts.has(String(req.headers.host??'').toLowerCase()))throw new BotError(403,'host_mismatch','Host 不属于当前本地服务。');
-    if(req.headers['sec-fetch-site']==='cross-site')throw new BotError(403,'origin_mismatch','请在本地管理页操作。');
+    const navigation=req.method==='GET'&&req.headers['sec-fetch-mode']==='navigate';
+    if(req.headers['sec-fetch-site']==='cross-site'&&!navigation)throw new BotError(403,'origin_mismatch','请在本地管理页操作。');
     if(req.headers.origin) {
       let u;try{u=new URL(req.headers.origin);}catch{throw new BotError(403,'origin_mismatch','Origin 格式有误。');}
       if(u.protocol!=='http:'||!hosts.has(u.host.toLowerCase()))throw new BotError(403,'origin_mismatch','请求来源不属于当前服务。');
@@ -33,7 +34,13 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
   }
   function api(req) {
     originGuard(req);
-    if(config.apiKey&&!secretEqual(String(req.headers.authorization??'').replace(/^Bearer\s+/i,''),config.apiKey))throw new BotError(401,'invalid_api_key','API Key 不匹配。');
+    if(!config.apiKey)return;
+    const auth=req.headers.authorization;
+    const alternate=req.headers['x-api-key'];
+    const bear=typeof auth==='string'?/^Bearer\s+(\S+)$/i.exec(auth)?.[1]:undefined;
+    const candidate=auth===undefined?alternate:bear;
+    if(!secretEqual(candidate,config.apiKey)||(auth!==undefined&&alternate!==undefined&&!secretEqual(alternate,config.apiKey)))
+      throw new BotError(401,'invalid_api_key','API Key 不匹配。');
   }
   function limit(req) {
     const key=req.socket.remoteAddress;const now=Date.now();const entry=hitCounts.get(key)||{at:now,count:0};
@@ -43,12 +50,19 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
   async function invoke(req,res,botId,protocol,body,ui=false) {
     const controller=new AbortController();const aborted=()=>{if(!res.writableEnded)controller.abort();};res.once('close',aborted);
     try {
-      const output=await service.run(botId,protocol,body,{signal:controller.signal});
+      const conversationId=req.headers['x-dot2api-conversation'];
+      if(conversationId!==undefined&&(typeof conversationId!=='string'||!/^conv_[a-zA-Z0-9-]{1,80}$/.test(conversationId)))
+        throw new BotError(422,'invalid_conversation','会话 ID 格式有误。');
+      const output=await service.run(botId,protocol,body,{signal:controller.signal,conversationId,headerServiceTier:req.headers['x-codex-service-tier']});
       if(res.destroyed)return;
-      if(ui) return jsonOK(res,{ok:true,text:output.text,model:output.model,requested_model:body.model??store.get(botId).model,thread_id:output.threadId,audit:output.audit,usage:output.usage,duration_ms:output.durationMs});
-      const headers={'content-type':output.headers['content-type']??'application/json','cache-control':'no-store','x-dot2api-backend':'aeon',
-        'x-dot2api-bot':botId,'x-dot2api-model':output.model,'x-dot2api-effort':output.effort,'x-dot2api-audit':'pass',
-        'x-dot2api-output-mode':'buffered-until-audit','x-dot2api-request-id':output.requestId,'x-content-type-options':'nosniff'};
+      if(output.conversationId)res.setHeader('x-dot2api-conversation',output.conversationId);
+      if(ui) return jsonOK(res,{ok:true,backend:output.backend??'aeon',text:output.text,model:output.model,requested_model:output.model,effort:output.effort,conversation_id:output.conversationId,thread_id:output.threadId,audit:output.audit,usage:output.usage,duration_ms:output.durationMs});
+      const auditHeader=output.audit.policy==='not-applicable'?'not-applicable':output.audit.enabled?'pass':'disabled';
+      const headers={'content-type':output.headers['content-type']??'application/json','cache-control':'no-store','x-dot2api-backend':output.backend??'aeon',
+        'x-dot2api-bot':botId,'x-dot2api-model':output.model,'x-dot2api-effort':output.effort,'x-dot2api-audit':auditHeader,
+        'x-dot2api-output-mode':output.audit.enabled?'buffered-until-audit':'buffered','x-dot2api-request-id':output.requestId,'x-content-type-options':'nosniff'};
+      if(output.requestedServiceTier)headers['x-dot2api-requested-service-tier']=output.requestedServiceTier;
+      if(output.audit.observedServiceTier)headers['x-dot2api-observed-service-tier']=output.audit.observedServiceTier;
       if(output.audit.observedEffort)headers['x-dot2api-observed-effort']=output.audit.observedEffort;
       res.writeHead(output.status,headers);res.end(output.bytes);
     } finally {res.off('close',aborted);}
@@ -61,18 +75,38 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
         if(!isLoopback(req.socket.remoteAddress)||!secretEqual(req.headers['x-dot2api-control'],runtime.controlToken))throw new BotError(403,'control_denied','实例控制信息不匹配。');
         jsonOK(res,{ok:true});setImmediate(()=>shutdown());return;
       }
-      if(method==='GET'&&['/','/index.html','/app.js','/style.css'].includes(route)) {
+      if(method==='GET'&&['/','/index.html','/app.js','/style.css','/particles.js'].includes(route)) {
         manage(req,{csrfRequired:false});const file=route==='/'||route==='/index.html'?'index.html':route.slice(1);
         const html=file.endsWith('.html');let content=fs.readFileSync(path.join(publicDir,file));if(html)content=Buffer.from(content.toString().replaceAll('__CSRF_TOKEN__',csrf));
         res.writeHead(200,{'content-type':html?'text/html; charset=utf-8':file.endsWith('.css')?'text/css; charset=utf-8':'application/javascript; charset=utf-8',
           'cache-control':'no-store','x-content-type-options':'nosniff','x-frame-options':'DENY','referrer-policy':'no-referrer',
           'content-security-policy':"default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"});res.end(content);return;
       }
-      if(route==='/api/system'&&method==='GET') {manage(req,{csrfRequired:false});return jsonOK(res,{pid:process.pid,instanceId:runtime.instanceId,version:'4.0.0',backend:'aeon',baseUrl,authRequiredForApi:!!config.apiKey,csrfToken:csrf});}
+      if(route==='/api/system'&&method==='GET') {manage(req,{csrfRequired:false});return jsonOK(res,{pid:process.pid,instanceId:runtime.instanceId,version:'4.0.0',backend:'aeon',baseUrl,authRequiredForApi:!!config.apiKey,settings:store.settings(),csrfToken:csrf});}
       if(route.startsWith('/api/')) {
         manage(req);
+        if(route==='/api/settings'&&method==='PATCH')return jsonOK(res,store.updateSettings(await readBody(req)));
         if(route==='/api/bots'&&method==='GET')return jsonOK(res,store.list());
         if(route==='/api/bots'&&method==='POST')return json(res,201,{data:store.put(await readBody(req))});
+        const oauthStart=/^\/api\/bots\/([a-zA-Z0-9_-]{1,80})\/oauth$/.exec(route);
+        if(oauthStart&&method==='POST'){
+          if(!oauthLogin)throw new BotError(503,'oauth_unavailable','OAuth 登录服务未启动。');
+          const body=await readBody(req);return json(res,201,await oauthLogin.start(oauthStart[1],body.revision));
+        }
+        const oauthSession=/^\/api\/oauth\/([a-zA-Z0-9_-]{1,80})$/.exec(route);
+        if(oauthSession){
+          if(!oauthLogin)throw new BotError(503,'oauth_unavailable','OAuth 登录服务未启动。');
+          if(method==='GET')return jsonOK(res,oauthLogin.status(oauthSession[1]));
+          if(method==='DELETE')return jsonOK(res,oauthLogin.cancel(oauthSession[1]));
+          throw new BotError(405,'method_not_allowed','该操作不支持此 HTTP 方法。');
+        }
+        const conversation=/^\/api\/bots\/([a-zA-Z0-9_-]{1,80})\/conversations(?:\/(conv_[a-zA-Z0-9-]{1,80}))?$/.exec(route);
+        if(conversation){
+          const [,id,cid]=conversation;
+          if(!cid&&method==='POST')return json(res,201,await service.createConversation(id,await readBody(req)));
+          if(cid&&method==='GET')return jsonOK(res,await service.getConversation(id,cid));
+          throw new BotError(405,'method_not_allowed','该操作不支持此 HTTP 方法。');
+        }
         const match=/^\/api\/bots\/([a-zA-Z0-9_-]{1,80})(?:\/(models|check|test|default))?$/.exec(route);
         if(match) {
           const [,id,action]=match;store.get(id);
@@ -85,9 +119,27 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
           throw new BotError(405,'method_not_allowed','该操作不支持此 HTTP 方法。');
         }
       }
+      if(method==='POST'&&(route==='/v1/images/generations'||route==='/v1/images/edits')){
+        api(req);
+        if(!config.apiKey||!imageService?.enabled)
+          throw new BotError(503,'image_provider_unconfigured','图像接口必须配置独立的图像 API 密钥和本地访问密钥。');
+        const controller=new AbortController();const closed=()=>{if(!res.writableEnded)controller.abort();};
+        res.once('close',closed);
+        try{
+          const image=await imageService.run(route.endsWith('/edits')?'edits':'generations',req,{signal:controller.signal});
+          if(!res.destroyed){
+            res.writeHead(image.status,{'content-type':image.type,'cache-control':'no-store','x-content-type-options':'nosniff','x-dot2api-image-provider':'openai-api'});
+            res.end(image.bytes);
+          }
+        }finally{res.off('close',closed);}
+        return;
+      }
       if(route.startsWith('/v1/')||route==='/wham/usage') {
         api(req);let id=req.headers['x-dot2api-bot']||store.data.defaultBotId;if(typeof id!=='string')throw new BotError(422,'invalid_bot','Bot 选择格式有误。');
         store.get(id);
+        if(route==='/v1/dot/conversations'&&method==='POST')return json(res,201,await service.createConversation(id,await readBody(req)));
+        const conversation=/^\/v1\/dot\/conversations\/(conv_[a-zA-Z0-9-]{1,80})$/.exec(route);
+        if(conversation&&method==='GET')return jsonOK(res,await service.getConversation(id,conversation[1]));
         if(route==='/v1/models'&&method==='GET'){const list=await service.models(id);return jsonOK(res,{object:'list',data:list.data,source:list.source});}
         if(route.startsWith('/v1/models/')&&method==='GET'){const name=decodeURIComponent(route.slice('/v1/models/'.length));const list=await service.models(id);const found=list.data.find(m=>m.id===name);if(!found)throw new BotError(404,'model_not_found','模型不在当前账号目录中。');return jsonOK(res,found);}
         const protocol={'/v1/responses':'responses','/v1/chat/completions':'chat','/v1/messages':'anthropic'}[route];
@@ -98,7 +150,7 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
           return await invoke(req,res,id,protocol,body);
         }
         if(['/v1/dot/usage','/v1/usage','/wham/usage'].includes(route)&&method==='GET')return jsonOK(res,await service.usage(id));
-        if(route==='/v1/dot/providers'&&method==='GET')return jsonOK(res,{providers:[{provider:'codex-aeon',type:'asb',baseUrl:'https://codex-cloud-backend.chatgpt.com',quota:'unknown'}]});
+        if(route==='/v1/dot/providers'&&method==='GET')return jsonOK(res,{providers:[{provider:'codex-aeon',type:'asb',baseUrl:'https://codex-cloud-backend.chatgpt.com',quota:'unknown'},...(config.apiKey&&imageService?.enabled?[{provider:'openai-image-api',type:'images',routes:['/v1/images/generations','/v1/images/edits'],quota:'unknown'}]:[])]});
         if(route==='/v1/dot/availability'&&method==='GET'){const list=await service.models(id);return jsonOK(res,{backend:'aeon',codex:list.data.map(m=>({...m,provider:'codex-aeon',verified:null,quota_risk:null})),note:'目录可见性不等于生成权限；未生成付费或额度结论。'});}
         if(route==='/v1/dot/efforts'&&method==='GET'){const list=await service.models(id);const model=url.searchParams.get('model')||store.get(id).model;const entry=list.data.find(m=>m.id===model);if(!entry)throw new BotError(404,'model_not_found','模型未在 ASB 目录中。');return jsonOK(res,{model,supported:entry.supported_reasoning_efforts,default:entry.default_reasoning_effort});}
         if(route==='/v1/dot/route'&&method==='GET'){const b=store.get(id);return jsonOK(res,{requested:url.searchParams.get('model')||b.model,model:url.searchParams.get('model')||b.model,provider:'codex-aeon',source:'direct-asb',bot_id:id,effort:url.searchParams.get('effort')||b.effort,reroute:false});}
@@ -112,7 +164,10 @@ export function createBotHttp({config,store,service,runtime,shutdown}) {
       if(res.destroyed||res.writableEnded)return;
       const status=e instanceof BotError?e.status:500;
       const message=e instanceof BotError?e.message:'本地服务处理失败，请检查配置或重试。';
-      if(!res.headersSent)json(res,status,{error:{message,code:e.code??'internal_error',...(e.audit?{audit:e.audit}:{})}});else res.end();
+      if(!res.headersSent){
+        if(e.conversationId)res.setHeader('x-dot2api-conversation',e.conversationId);
+        json(res,status,{error:{message,code:e.code??'internal_error',...(e.conversationId?{conversation_id:e.conversationId}:{}),...(e.audit?{audit:e.audit}:{})}});
+      }else res.end();
     }
   }
   return {handle};

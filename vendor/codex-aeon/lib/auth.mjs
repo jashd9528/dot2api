@@ -53,12 +53,13 @@ export function extractTokenMeta(accessToken, idToken, explicitAccountId = "") {
     authClaim.chatgpt_plan_type ||
     authClaim.plan_type ||
     ""
+  const isFedramp = authClaim.chatgpt_account_is_fedramp === true || authClaim.chatgpt_is_fedramp === true
 
   const expSec = Number(accessPayload.exp)
   const expires = Number.isFinite(expSec) && expSec > 0 ? expSec * 1000 : 0
   const userId = authClaim.chatgpt_user_id || authClaim.user_id || idPayload.sub || accessPayload.sub || ""
 
-  return { accountId, email, plan, expires, userId }
+  return { accountId, email, plan, expires, userId, isFedramp }
 }
 
 export function parseCodexAuthText(rawText, sourceLabel = "auth.json") {
@@ -86,6 +87,7 @@ export function parseCodexAuthText(rawText, sourceLabel = "auth.json") {
     accountId: meta.accountId,
     email: meta.email,
     plan: meta.plan,
+    isFedramp: meta.isFedramp,
     expires: meta.expires,
     userId: meta.userId,
     lastRefresh: parsed?.last_refresh || "",
@@ -123,6 +125,45 @@ export function readMagpieCodexAuth(filePath = defaultMagpieLoginsPath()) {
   } catch {
     return null
   }
+}
+
+export function sanitizeUpstreamAccountId(value) {
+  const id = String(value || "").trim()
+  if (!id || id.includes("@") || /^(?:codex-local|codex-imported|unknown|placeholder)$/i.test(id)) return ""
+  return id
+}
+
+export function findMatchingLocalCodexAuth(identity = {}, { filePath = defaultCodexAuthPath(), loginsPath = defaultMagpieLoginsPath() } = {}) {
+  const candidates = []
+  if (fs.existsSync(filePath)) {
+    try { candidates.push(parseCodexAuthText(fs.readFileSync(filePath, "utf8"), filePath)) } catch {}
+  }
+  if (fs.existsSync(loginsPath)) {
+    try {
+      const entries = JSON.parse(fs.readFileSync(loginsPath, "utf8"))
+      if (Array.isArray(entries)) {
+        for (const entry of entries) {
+          if (entry?.agent !== "codex" || !entry.auth) continue
+          try {
+            const auth = parseCodexAuthText(JSON.stringify(entry.auth), `${loginsPath}#${entry.id || "codex"}`)
+            auth.email ||= typeof entry.user === "string" ? entry.user : ""
+            auth.plan ||= typeof entry.plan === "string" ? entry.plan : ""
+            auth.source = "magpie-codex"
+            candidates.push(auth)
+          } catch {}
+        }
+      }
+    } catch {}
+  }
+  const accountId = sanitizeUpstreamAccountId(identity.accountId)
+  const userId = String(identity.userId || "").trim()
+  const email = String(identity.email || "").trim().toLowerCase()
+  return candidates.find((candidate) => {
+    if (accountId && candidate.accountId !== accountId) return false
+    if (userId && candidate.userId !== userId) return false
+    if (!userId && email && String(candidate.email || "").toLowerCase() !== email) return false
+    return Boolean((accountId || userId || email) && (!accountId || candidate.accountId === accountId) && (!userId || candidate.userId === userId))
+  }) || null
 }
 
 export function readLocalCodexAuth(filePath = defaultCodexAuthPath()) {
@@ -191,6 +232,7 @@ export async function refreshOAuthToken(refreshToken, fetchImpl = fetch, signal)
     accountId: meta.accountId,
     email: meta.email,
     plan: meta.plan,
+    isFedramp: meta.isFedramp,
     expires,
     userId: meta.userId,
   }
@@ -216,7 +258,10 @@ export async function resolveUpstreamCredential(storedAuth, { allowLocalFallback
     // If this account tracks local Codex CLI/Desktop or Magpie Codex login, pick up fresher tokens automatically.
     if (md.source === "codex-cli" || md.source === "magpie-codex") {
       try {
-        const local = readLocalCodexAuth(md.authPath || defaultCodexAuthPath())
+        const local = findMatchingLocalCodexAuth(
+          { accountId: md.accountId || accountId, userId: md.userId, email: md.email },
+          { filePath: md.authPath || defaultCodexAuthPath() },
+        )
         if (local && local.accessToken && (!expires || (local.expires && local.expires > expires))) {
           accessToken = local.accessToken
           refreshToken = local.refreshToken || refreshToken
@@ -230,7 +275,7 @@ export async function resolveUpstreamCredential(storedAuth, { allowLocalFallback
     }
 
     const meta = extractTokenMeta(accessToken, idToken, accountId)
-    accountId = accountId || meta.accountId
+    accountId = sanitizeUpstreamAccountId(md.accountId) || sanitizeUpstreamAccountId(meta.accountId) || sanitizeUpstreamAccountId(accountId)
     expires = expires || meta.expires
 
     // If expired (within 2 minutes) and we have a refresh token, refresh it.
@@ -243,6 +288,8 @@ export async function resolveUpstreamCredential(storedAuth, { allowLocalFallback
         accountId: refreshed.accountId || accountId,
         email: refreshed.email || meta.email,
         plan: refreshed.plan || meta.plan,
+        userId: refreshed.userId || meta.userId,
+        isFedramp: refreshed.isFedramp || meta.isFedramp,
         expires: refreshed.expires,
         refreshed: true,
       }
@@ -255,6 +302,8 @@ export async function resolveUpstreamCredential(storedAuth, { allowLocalFallback
       accountId,
       email: meta.email || md.email || "",
       plan: meta.plan || md.plan || "",
+      userId: meta.userId || md.userId || "",
+      isFedramp: meta.isFedramp === true,
       expires,
       refreshed: false,
     }

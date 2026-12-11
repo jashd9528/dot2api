@@ -10,6 +10,8 @@ import {
   PROVIDER_ID,
   PROVIDER_NAME,
   normalizeServiceTier,
+  toMagpieServiceTiers,
+  advertisedContext,
 } from "./lib/constants.mjs"
 import {
   defaultCodexAuthPath,
@@ -29,6 +31,7 @@ import {
   parseAnthropicRequest,
   parseChatRequest,
   parseResponsesRequest,
+  protocolErrorResponse,
 } from "./lib/translator.mjs"
 
 const FELL_BACK = Symbol.for("magpie.fellBack")
@@ -45,6 +48,7 @@ function ensureLocalService(port) {
       .then((m) => m.startServer({ port, silentOnBusy: true }))
       .then((svc) => {
         localServiceRef = svc
+        if (!svc) localServerPromise = null
         return svc
       })
       .catch((err) => {
@@ -79,17 +83,23 @@ function readHeaderValue(init, input, name) {
   return undefined
 }
 
-function toConfigModel(m) {
+function modelSpeed(m) {
+  const serviceTiers = toMagpieServiceTiers(m.serviceTiers)
+  return { fast: serviceTiers.includes("priority"), serviceTiers }
+}
+
+function toConfigModel(m, extendedContext = false) {
   const variants = Object.fromEntries((m.efforts || ["low", "medium", "high", "xhigh", "max"]).map((e) => [e, {}]))
   return {
     id: m.id,
     name: m.name,
+    ...modelSpeed(m),
     reasoning: true,
     attachment: m.image !== false,
     tool_call: true,
     temperature: false,
     limit: {
-      context: m.context || 272000,
+      context: advertisedContext(m, extendedContext),
       output: m.output || 128000,
     },
     modalities: {
@@ -105,12 +115,13 @@ function toConfigModel(m) {
   }
 }
 
-function toRuntimeModel(m) {
+function toRuntimeModel(m, extendedContext = false) {
   const variants = Object.fromEntries((m.efforts || ["low", "medium", "high", "xhigh", "max"]).map((e) => [e, {}]))
   return {
     id: m.id,
     providerID: PROVIDER_ID,
     name: m.name,
+    ...modelSpeed(m),
     api: {
       id: m.id,
       url: VIRTUAL_BASE_URL,
@@ -121,11 +132,12 @@ function toRuntimeModel(m) {
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
     limit: {
-      context: m.context || 272000,
+      context: advertisedContext(m, extendedContext),
       output: m.output || 128000,
     },
     capabilities: {
       temperature: false,
+      ...modelSpeed(m),
       reasoning: true,
       attachment: m.image !== false,
       toolcall: true,
@@ -277,6 +289,12 @@ export async function CodexAeonPlugin({ client, magpie } = {}, pluginOptions = {
           descriptions: {
             zh: "调用方未显式传入思考等级时，默认按 effort='ultra' 发起 AddUserMessage。",
           },
+        },
+        {
+          key: "extended_context",
+          default: false,
+          label: "Extended context (when advertised by the upstream)",
+          labels: { zh: "扩展上下文（仅当上游声明支持）" },
         },
         {
           key: "reasoning_summary",
@@ -447,7 +465,9 @@ export async function CodexAeonPlugin({ client, magpie } = {}, pluginOptions = {
 
             if (method === "GET" && /\/models\/?$/i.test(pathname)) {
               const live = await listLiveModels(liveCred, { signal }).catch(() => [])
-              return Response.json(buildModelsListResponse(live.length ? live : DEFAULT_MODELS))
+              return Response.json(buildModelsListResponse(live.length ? live : DEFAULT_MODELS, {
+                extendedContext: getBoolOption(magpie, "extended_context", false),
+              }))
             }
 
             let bodyText = ""
@@ -466,22 +486,25 @@ export async function CodexAeonPlugin({ client, magpie } = {}, pluginOptions = {
             const optionDefaultTier = getBoolOption(magpie, "fast_mode", false) ? "fast" : null
             const defaults = {
               defaultEffort: getBoolOption(magpie, "ultra_effort", false) ? "ultra" : "medium",
-              defaultServiceTier: storeDefaultTier || optionDefaultTier,
+              defaultServiceTier: storeDefaultTier ?? optionDefaultTier,
               headerServiceTier: readHeaderValue(init, input, "x-codex-service-tier"),
               reasoningSummary: getBoolOption(magpie, "reasoning_summary", true),
             }
             const warmPool = getBoolOption(magpie, "warm_thread_pool", true)
 
-            let parsed
-            if (/\/responses\/?$/i.test(pathname)) {
-              parsed = parseResponsesRequest(body, defaults)
-            } else if (/\/messages\/?$/i.test(pathname)) {
-              parsed = parseAnthropicRequest(body, defaults)
-            } else {
-              parsed = parseChatRequest(body, defaults)
-            }
+            try {
+              let parsed
+              if (method === "POST" && /\/responses\/?$/i.test(pathname)) {
+                parsed = parseResponsesRequest(body, defaults)
+              } else if (method === "POST" && /\/messages\/?$/i.test(pathname)) {
+                parsed = parseAnthropicRequest(body, defaults)
+              } else if (method === "POST" && /\/chat\/completions\/?$/i.test(pathname)) {
+                parsed = parseChatRequest(body, defaults)
+              } else {
+                return Response.json({ error: { message: "Unsupported Codex Aeon route", type: "not_found" } }, { status: 404 })
+              }
 
-            return executeProtocolRequest(parsed, liveCred, {
+              return await executeProtocolRequest(parsed, liveCred, {
               warmPool,
               signal,
               onComplete({ model, usage }) {
@@ -496,7 +519,10 @@ export async function CodexAeonPlugin({ client, magpie } = {}, pluginOptions = {
                   } catch {}
                 }
               },
-            })
+              })
+            } catch (err) {
+              return protocolErrorResponse(err)
+            }
           },
         }
       },
@@ -523,7 +549,7 @@ export async function CodexAeonPlugin({ client, magpie } = {}, pluginOptions = {
         try {
           const live = await listLiveModels(cred, { signal })
           if (live.length > 0) {
-            return Object.fromEntries(live.map((m) => [m.id, toRuntimeModel(m)]))
+            return Object.fromEntries(live.map((m) => [m.id, toRuntimeModel(m, getBoolOption(magpie, "extended_context", false))]))
           }
         } catch (err) {
           const fallback = Object.fromEntries(DEFAULT_MODELS.map((m) => [m.id, toRuntimeModel(m)]))

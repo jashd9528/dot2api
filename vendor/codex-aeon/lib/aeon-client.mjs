@@ -6,11 +6,17 @@ import {
   CODEX_PRODUCT_SKU,
   CODEX_USER_AGENT,
   DEFAULT_MODELS,
+  DEFAULT_IMAGE_MODELS,
   DISPLAY_PREFIX,
+  MAX_MODEL_CONTEXT_WINDOW,
   RPC_METHODS,
+  getModelContextWindow,
+  isImageGenerationModel,
+  normalizeModelContextWindow,
   normalizeEffort,
   normalizeServiceTier,
 } from "./constants.mjs"
+import { extractTokenMeta, sanitizeUpstreamAccountId } from "./auth.mjs"
 
 export class AsbRpcError extends Error {
   constructor(message, { code, httpStatus, body, signIn } = {}) {
@@ -21,6 +27,58 @@ export class AsbRpcError extends Error {
     this.body = body
     if (signIn) this.signIn = signIn
   }
+}
+
+export function credPrincipalKey(cred) {
+  return crypto.createHash("sha256")
+    .update(`${cred?.userId || ""}\0${sanitizeUpstreamAccountId(cred?.accountId)}\0${cred?.accessToken || ""}`)
+    .digest("hex")
+}
+
+export function extractCodexErrorInfo(error) {
+  const info = error?.codexErrorInfo ?? error?.error?.codexErrorInfo
+  if (typeof info === "string") return info
+  if (info && typeof info === "object") {
+    if (typeof info.string === "string") return info.string
+    if ("contextWindowExceeded" in info) return "contextWindowExceeded"
+    return Object.keys(info)[0] || ""
+  }
+  return ""
+}
+
+export function parseEmbeddedUpstreamError(value) {
+  let parsed = value
+  if (typeof value === "string") {
+    try { parsed = JSON.parse(value) } catch { return null }
+  }
+  const error = parsed?.error || parsed?.details?.error || parsed
+  if (!error || typeof error !== "object") return null
+  const status = Number(parsed?.status || error?.status || 0)
+  const code = error.code || error.error?.code || ""
+  const message = error.message || error.error?.message || "Upstream request failed"
+  return {
+    httpStatus: status || (code === "invalid_json_schema" || code === "content_policy_violation" ? 400 : 502),
+    type: error.type || error.error?.type || (status === 400 ? "invalid_request_error" : "server_error"),
+    code,
+    param: error.param || error.error?.param || undefined,
+    message,
+  }
+}
+
+export function isContextWindowExceededError(error, codexErrorInfo = "") {
+  const info = `${extractCodexErrorInfo(error)} ${codexErrorInfo} ${error?.message || ""} ${error?.body?.additionalDetails || error?.additionalDetails || ""}`
+  return /context.?window.?exceeded|contextWindowExceeded|ran out of room|too many tokens|prompt is too long|maximum context length/i.test(info)
+}
+
+export function truncateTextHeadTail(value, maxChars = 24000) {
+  const text = String(value ?? "")
+  const limit = Math.max(0, Number(maxChars) || 0)
+  if (text.length <= limit) return text
+  if (limit < 32) return text.slice(0, limit)
+  const marker = "\n…[middle omitted]…\n"
+  const available = limit - marker.length
+  const head = Math.ceil(available * 0.6)
+  return `${text.slice(0, head)}${marker}${text.slice(-(available - head))}`
 }
 
 export function buildAsbHeaders(cred, accept = "application/json") {
@@ -37,9 +95,10 @@ export function buildAsbHeaders(cred, accept = "application/json") {
     originator: CODEX_ORIGINATOR,
     "User-Agent": CODEX_USER_AGENT,
   }
-  if (cred.accountId) {
-    headers["ChatGPT-Account-Id"] = cred.accountId
-  }
+  const meta = extractTokenMeta(cred.accessToken, cred.idToken)
+  const accountId = sanitizeUpstreamAccountId(cred.accountId) || sanitizeUpstreamAccountId(meta.accountId)
+  if (accountId) headers["ChatGPT-Account-Id"] = accountId
+  if (cred.isFedramp === true || meta.isFedramp === true) headers["X-OpenAI-Fedramp"] = "true"
   return headers
 }
 
@@ -61,7 +120,8 @@ export async function callAsbUnary(method, request, cred, { fetchImpl = fetch, s
   }
 
   if (!res.ok) {
-    const msg = parsed?.message || parsed?.detail || parsed?.error?.message || rawText.slice(0, 300) || `HTTP ${res.status}`
+    const msg = res.status === 403 ? "Upstream denied this account or request"
+      : parsed?.message || parsed?.detail || parsed?.error?.message || rawText.slice(0, 300) || `HTTP ${res.status}`
     const signIn = res.status === 401 ? "expired" : undefined
     throw new AsbRpcError(`ASB ${method} failed (HTTP ${res.status}): ${msg}`, {
       code: parsed?.code,
@@ -84,8 +144,8 @@ export async function callAsbUnary(method, request, cred, { fetchImpl = fetch, s
 
 export async function listLiveModels(cred, { fetchImpl = fetch, signal, grpcUrl = ASB_GRPC_URL } = {}) {
   const res = await callAsbUnary(RPC_METHODS.LIST_MODELS, { limit: 100 }, cred, { fetchImpl, signal, grpcUrl })
-  const values = res?.data?.values
-  if (!Array.isArray(values) || values.length === 0) return []
+  const values = Array.isArray(res?.data?.values) ? res.data.values : Array.isArray(res?.data) ? res.data : []
+  if (values.length === 0) return []
 
   const defaultsById = new Map(DEFAULT_MODELS.map((m) => [m.id, m]))
   return values
@@ -94,16 +154,19 @@ export async function listLiveModels(cred, { fetchImpl = fetch, signal, grpcUrl 
       const id = String(m.id || m.model)
       const fallback = defaultsById.get(id)
       const displayName = String(m.displayName || fallback?.displayName || id)
-      const efforts = Array.isArray(m.supportedReasoningEfforts?.values)
+      const rawEfforts = Array.isArray(m.supportedReasoningEfforts?.values)
         ? m.supportedReasoningEfforts.values
-            .map((e) => e?.reasoningEffort)
-            .filter((x) => typeof x === "string" && x)
+        : Array.isArray(m.supportedReasoningEfforts) ? m.supportedReasoningEfforts : null
+      const efforts = rawEfforts
+        ? rawEfforts
+            .map((e) => normalizeEffort(e?.reasoningEffort || e, ""))
+            .filter((x) => ["low", "medium", "high", "xhigh", "max"].includes(x))
         : fallback?.efforts || ["low", "medium", "high", "xhigh", "max"]
-      const modalities = Array.isArray(m.inputModalities?.values) ? m.inputModalities.values : null
+      const modalities = Array.isArray(m.inputModalities?.values) ? m.inputModalities.values : Array.isArray(m.inputModalities) ? m.inputModalities : null
       const image = modalities ? modalities.some((x) => String(x).includes("IMAGE")) : (fallback?.image ?? true)
       const rawTiers = [
-        ...(Array.isArray(m.additionalSpeedTiers?.values) ? m.additionalSpeedTiers.values : []),
-        ...(Array.isArray(m.serviceTiers?.values) ? m.serviceTiers.values.map((t) => t?.id) : []),
+        ...(Array.isArray(m.additionalSpeedTiers?.values) ? m.additionalSpeedTiers.values : Array.isArray(m.additionalSpeedTiers) ? m.additionalSpeedTiers : []),
+        ...(Array.isArray(m.serviceTiers?.values) ? m.serviceTiers.values.map((t) => t?.id) : Array.isArray(m.serviceTiers) ? m.serviceTiers.map((t) => t?.id || t) : []),
       ]
       const serviceTiers = [...new Set(rawTiers.map((t) => normalizeServiceTier(t, null)).filter(Boolean))]
       const familyMatch = id.match(/^gpt-([0-9]+(?:\.[0-9]+)?)/i)
@@ -112,16 +175,19 @@ export async function listLiveModels(cred, { fetchImpl = fetch, signal, grpcUrl 
         displayName,
         name: `${DISPLAY_PREFIX}${displayName}`,
         description: String(m.description || ""),
-        context: fallback?.context || 272000,
+        context: getModelContextWindow(id),
+        upstreamContext: [m.contextWindow, m.context_window, m.maxContextWindow]
+          .find((value) => Number.isSafeInteger(value) && value > 0),
         output: fallback?.output || 128000,
         efforts: efforts.length ? efforts : ["low", "medium", "high", "xhigh", "max"],
         defaultEffort: normalizeEffort(m.defaultReasoningEffort, fallback?.defaultEffort || "medium"),
-        serviceTiers: serviceTiers.length ? serviceTiers : ["fast"],
+        serviceTiers: isImageGenerationModel(id) ? [] : serviceTiers,
         family: fallback?.family || (familyMatch ? familyMatch[1] : "other"),
         latest: fallback?.latest ?? false,
         image,
       }
     })
+    .concat(DEFAULT_IMAGE_MODELS.map((model) => ({ ...model, context: 0, output: 0, efforts: [], serviceTiers: [], defaultEffort: "low", family: "image", latest: true })))
 }
 
 export async function readAccountRateLimits(cred, { fetchImpl = fetch, signal, grpcUrl = ASB_GRPC_URL } = {}) {
@@ -550,6 +616,7 @@ export class AeonChildSessionManager {
       baseInstructions,
       dynamicTools,
       warmPool = true,
+      persistent = false,
       previousResponseId,
       fetchImpl = fetch,
       signal,
@@ -562,7 +629,9 @@ export class AeonChildSessionManager {
     if (previousResponseId) {
       const existing = this.getChain(previousResponseId)
       if (existing) {
-        await resumeThread(cred, existing.threadId, { wait: true, fetchImpl, signal, grpcUrl }).catch(() => {})
+        await resumeThread(cred, existing.threadId, { wait: true, fetchImpl, signal, grpcUrl }).catch((err) => {
+          if (err?.httpStatus === 401 || err?.httpStatus === 403 || signal?.aborted) throw err
+        })
         return { threadId: existing.threadId, reused: true, chained: true, appliedServiceTier: tier }
       }
     }
@@ -584,6 +653,7 @@ export class AeonChildSessionManager {
       developerInstructions,
       baseInstructions,
       dynamicTools,
+      ephemeral: !persistent,
       fetchImpl,
       signal,
       grpcUrl,
@@ -656,6 +726,12 @@ export async function* executeAeonChildStream(
     signal,
     grpcUrl = ASB_GRPC_URL,
     onDebugEvent,
+    persistent = false,
+    onThreadReady,
+    onBeforeSubmit,
+    onAdmission,
+    onBeforeToolResult,
+    onToolResult,
   },
 ) {
   if ((!Array.isArray(inputItems) || inputItems.length === 0) && (!Array.isArray(toolResults) || toolResults.length === 0)) {
@@ -928,6 +1004,14 @@ export async function* executeAeonChildStream(
           completed = true
           clearSettle()
           const turnError = p.turn?.error?.message || null
+          const structuredError = p.turn?.error
+          const code = structuredError?.code
+          const details = parseEmbeddedUpstreamError(structuredError?.additionalDetails)
+          const errorHttpStatus = isContextWindowExceededError(structuredError) ? 400
+            : code === "invalid_json_schema" || details?.code === "invalid_json_schema" ? 400
+            : [400, 401, 403, 429].includes(details?.httpStatus) ? details.httpStatus : undefined
+          const errorCode = isContextWindowExceededError(structuredError) ? "context_length_exceeded"
+            : code === "invalid_json_schema" || details?.code === "invalid_json_schema" ? "invalid_json_schema" : undefined
           yield {
             type: "turn_completed",
             threadId,
@@ -937,6 +1021,8 @@ export async function* executeAeonChildStream(
             toolCalls: collectedToolCalls,
             durationMs: Number(p.turn?.durationMs || Date.now() - startedAt),
             error: turnError,
+            errorHttpStatus,
+            errorCode,
             usage: latestUsage,
             effectiveModel: reroutedModel || model,
             serviceTier: appliedServiceTier,
@@ -1007,18 +1093,17 @@ export async function* executeAeonChildStream(
       else signal.addEventListener("abort", onParentAbort, { once: true })
     }
 
-    let resumed = false
     let parkedAgain = false
     const threadId = matchedPending.threadId
     const turnIdRef = { value: matchedPending.turnId || null }
     try {
+      if (persistent) await resumeThread(cred, threadId, { wait: true, fetchImpl, signal, grpcUrl })
       const attachRes = await openAttach(threadId, attachCtl)
       const byCallId = new Map(toolResults.map((r) => [String(r.callId), r]))
       const toAnswer = [...matchedPending.calls.values()].filter((c) => !c.answered)
       for (const entry of toAnswer) {
         const resItem = byCallId.get(entry.callId)
-        entry.answered = true
-        matchedPending.answeredRequestIds.add(entry.requestId)
+        await onBeforeToolResult?.(entry.callId)
         await respondDynamicToolCall(cred, {
           threadId,
           requestId: entry.requestId,
@@ -1028,9 +1113,10 @@ export async function* executeAeonChildStream(
           signal: attachCtl.signal,
           grpcUrl,
         })
+        await onToolResult?.(entry.callId)
+        entry.answered = true
+        matchedPending.answeredRequestIds.add(entry.requestId)
       }
-      resumed = true
-
       yield {
         type: "thread_ready",
         threadId,
@@ -1065,11 +1151,9 @@ export async function* executeAeonChildStream(
       return
     } catch (err) {
       sessionManager.clearPendingTurn(threadId)
-      // If RespondServerRequest/Attach failed BEFORE streaming began (e.g. cloud turn expired),
-      // fall through cleanly to Path 2 stateless replay; otherwise propagate the live stream error.
-      if (resumed || signal?.aborted || !Array.isArray(inputItems) || inputItems.length === 0) {
-        throw err
-      }
+      // Attach or a tool submission can fail without confirming what was accepted.
+      // Do not replay those tool results as fresh user input.
+      throw err
     } finally {
       if (signal) signal.removeEventListener("abort", onParentAbort)
       attachCtl.abort()
@@ -1084,9 +1168,9 @@ export async function* executeAeonChildStream(
   let threadId = explicitThreadId
   let reused = false
   let checkedOutConvHash = null
-  let effectiveInputItems = inputItems
+  let effectiveInputItems = persistent && explicitThreadId && latestInputItems?.length ? latestInputItems : inputItems
 
-  if (!threadId && !previousResponseId && conversationPrefixHash && Array.isArray(latestInputItems) && latestInputItems.length > 0) {
+  if (!persistent && !threadId && !previousResponseId && conversationPrefixHash && Array.isArray(latestInputItems) && latestInputItems.length > 0) {
     const conv = sessionManager.checkoutConversationThread(cred, conversationPrefixHash)
     if (conv) {
       checkedOutConvHash = conversationPrefixHash
@@ -1094,7 +1178,12 @@ export async function* executeAeonChildStream(
       reused = true
       appliedServiceTier = conv.appliedServiceTier
       effectiveInputItems = latestInputItems
-      await resumeThread(cred, threadId, { wait: true, fetchImpl, signal, grpcUrl }).catch(() => {})
+      await resumeThread(cred, threadId, { wait: true, fetchImpl, signal, grpcUrl }).catch((err) => {
+        if (err?.httpStatus === 401 || err?.httpStatus === 403 || signal?.aborted) {
+          sessionManager.releaseConversationThread(checkedOutConvHash)
+          throw err
+        }
+      })
     }
   }
 
@@ -1109,8 +1198,10 @@ export async function* executeAeonChildStream(
     const turnIdRef = { value: null }
     let parkedForTools = false
     let admitted = false
+    let openedAttach = false
     try {
       const attachRes = await openAttach(tid, attachCtl)
+      openedAttach = true
       const clientUserMessageId = crypto.randomUUID()
       const addReq = {
         threadId: tid,
@@ -1132,6 +1223,7 @@ export async function* executeAeonChildStream(
         addReq.outputSchema = outputSchema
       }
 
+      await onBeforeSubmit?.(tid, clientUserMessageId)
       const addRes = await callAsbUnary(RPC_METHODS.ADD_USER_MESSAGE, addReq, cred, {
         fetchImpl,
         signal: attachCtl.signal,
@@ -1139,6 +1231,7 @@ export async function* executeAeonChildStream(
       })
       admitted = true
       turnIdRef.value = addRes?.turn?.id || null
+      await onAdmission?.(tid, turnIdRef.value)
 
       yield {
         type: "thread_ready",
@@ -1176,7 +1269,8 @@ export async function* executeAeonChildStream(
       }
       return { admitted, parkedForTools }
     } catch (err) {
-      if (isConvReuse && !admitted && !signal?.aborted) {
+      // Only a missing cached thread during Attach proves nothing was submitted.
+      if (isConvReuse && !openedAttach && err?.httpStatus === 404 && !signal?.aborted) {
         return { admitted: false, parkedForTools: false, fallbackNeeded: true }
       }
       throw err
@@ -1230,6 +1324,7 @@ export async function* executeAeonChildStream(
       baseInstructions,
       dynamicTools,
       warmPool,
+      persistent,
       previousResponseId,
       fetchImpl,
       signal,
@@ -1241,10 +1336,15 @@ export async function* executeAeonChildStream(
       appliedServiceTier = acquired.appliedServiceTier
     }
   } else {
-    await resumeThread(cred, threadId, { wait: true, fetchImpl, signal, grpcUrl }).catch(() => {})
+    const resume = resumeThread(cred, threadId, { wait: true, fetchImpl, signal, grpcUrl })
+    if (persistent) await resume
+    else await resume.catch((err) => {
+      if (err?.httpStatus === 401 || err?.httpStatus === 403 || signal?.aborted) throw err
+    })
     reused = true
   }
 
+  await onThreadReady?.(threadId)
   const gen = runTurnOnThread({
     tid: threadId,
     isReused: reused,
